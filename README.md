@@ -198,6 +198,10 @@ signatures. The reduction in transfer depends on how the source file is
 ordered. See [Serve page ranges over HTTP](docs/pdf-operations.md#serve-page-ranges-over-http)
 for the contract and the measured results.
 
+`backend.OpenReader` and `pdfhttp.NewHandlerFromReader` take an `io.Reader`
+instead of a byte slice, for a PDF that comes from Cloud Storage or another
+stream.
+
 ### Other PDF operations
 
 The native parser also supports page copying and merging, embedded-image

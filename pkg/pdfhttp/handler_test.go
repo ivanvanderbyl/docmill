@@ -49,10 +49,7 @@ func threePagePDF() []byte {
 func newHandler(t *testing.T) *pdfhttp.Handler {
 	t.Helper()
 
-	ctx := context.Background()
-	opened, err := parser.NewBackend().OpenBytes(ctx, threePagePDF())
-	require.NoError(t, err)
-	handler, err := pdfhttp.NewHandler(ctx, opened.(*parser.Document))
+	handler, err := pdfhttp.NewHandlerFromReader(context.Background(), bytes.NewReader(threePagePDF()))
 	require.NoError(t, err)
 
 	return handler

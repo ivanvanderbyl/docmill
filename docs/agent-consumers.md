@@ -33,6 +33,10 @@ For changes inside Docmill, read the root [AGENTS.md](../AGENTS.md).
 - Keep contexts, input-size limits, job concurrency, and destination publication
   under the application's control. Do not claim that a context deadline is a
   hard resource limit.
+- When the consumer opens a PDF with `OpenReader`, `OpenReaderWithPassword`, or
+  `pdfhttp.NewHandlerFromReader`, bound the size of the source before the call
+  and close the reader in the consumer. These functions read to the end without
+  a limit and do not close the reader.
 - Use separate document instances or serialisation for form mutations. The
   concurrent-read tests do not establish concurrent-mutation support.
 

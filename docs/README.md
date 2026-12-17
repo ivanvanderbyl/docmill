@@ -8,9 +8,9 @@ Each guide in this index covers one part of that scope.
 
 ## Use Docmill
 
-- [Integration guide](integration.md): choose APIs, convert a PDF, configure
-  extraction, copy pages, serve a PDF over HTTP, handle errors, and manage
-  output and concurrency.
+- [Integration guide](integration.md): choose APIs, convert a PDF, open a PDF
+  from a reader, configure extraction, copy pages, serve a PDF over HTTP,
+  handle errors, and manage output and concurrency.
 - [Guidance for consuming agents](agent-consumers.md): integrate Docmill or
   replace another library while preserving the application's contract.
 - [Native PDF operations](pdf-operations.md): page copying and merging,

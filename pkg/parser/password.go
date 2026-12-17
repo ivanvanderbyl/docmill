@@ -26,13 +26,21 @@ func (b *Backend) OpenBytesWithPassword(ctx context.Context, data []byte, passwo
 		return nil, err
 	}
 	d, e := document.OpenWithPassword(data, password)
-	if e != parser.Success {
-		if e == parser.PasswordError && password != "" {
-			return nil, ErrWrongPassword
-		}
-		return nil, parserError(e)
+
+	return openedDocument(d, e, password)
+}
+
+// openedDocument converts the internal parser's result into the public
+// document or the public error for it.
+func openedDocument(d *document.Document, e parser.Error, password string) (docpdf.Document, error) {
+	if e == parser.Success {
+		return &Document{doc: d}, nil
 	}
-	return &Document{doc: d}, nil
+	if e == parser.PasswordError && password != "" {
+		return nil, ErrWrongPassword
+	}
+
+	return nil, parserError(e)
 }
 
 // IsEncrypted reports whether the source PDF is encrypted, including PDFs that
