@@ -17,6 +17,7 @@ Import paths use the module prefix `github.com/ivanvanderbyl/docmill/v2`.
 | Open an encrypted PDF | `(*parser.Backend).OpenBytesWithPassword` | Returns a `pdf.Document` backed by the native parser. |
 | Copy, reorder, or truncate pages | `(*parser.Document).WritePages` or `WritePageRange` | Creates a new PDF with page-level content. |
 | Merge PDFs | `parser.MergePDFs` or `WritePageSelections` | Copies pages; does not merge document-level form trees. |
+| Serve a large PDF to a range-loading viewer | `(*parser.Document).WritePageOrdered`, `pdfhttp.NewHandler` | Rewrites the whole document with each page's objects stored together; see [page ranges over HTTP](pdf-operations.md#serve-page-ranges-over-http). |
 | Extract image resources | `(*parser.Document).ExtractImages` | Encoded PNG/JPEG resources, not rendered page screenshots. |
 | Read or fill AcroForm values | `AcroFormValues`, `SetAcroFormValues`, `WritePDF` | Filling changes in-memory values; save explicitly. |
 | Read form geometry and labels | `(*parser.Page).FormFieldBoxes` | Includes unfilled fields and individual widgets. |
@@ -184,10 +185,12 @@ Page copying retains page content, resources, annotations, and inherited page
 attributes. It excludes document-level outlines, attachments, metadata, and the
 AcroForm field tree. It is not a way to preserve interactive forms or digital
 signatures. Whole-document `WritePDF` also rewrites the file and does not preserve
-existing digital signatures.
+existing digital signatures. `WritePageOrdered` has the same effect on
+signatures.
 
-`WritePDF`, page copying, and image stamping produce unencrypted output. Decide
-whether plaintext output is acceptable before exporting an encrypted input.
+`WritePDF`, `WritePageOrdered`, page copying, and image stamping produce
+unencrypted output. Decide whether plaintext output is acceptable before
+exporting an encrypted input, and before serving it with `pdfhttp`.
 These operations leave the source document unchanged; `SetAcroFormValues` changes
 its in-memory form state.
 
@@ -204,8 +207,8 @@ Reopen saved output when validating the file that will be delivered.
   The public APIs accept whole byte slices, and image extraction can allocate
   decoded pixels in addition to the source PDF.
 - Read-only text, image, attachment, form-value, and active-content operations
-  can share a native document. Full and selected-page exports are covered by
-  the same concurrent-read regression tests.
+  can share a native document. Full, page-ordered, and selected-page exports
+  are covered by the same concurrent-read regression tests.
 - Serialise form mutations with reads and exports, or use separate document
   instances. Do not infer concurrent-mutation support from concurrent-read tests.
 - Treat returned data as caller-owned results. Do not modify shared results

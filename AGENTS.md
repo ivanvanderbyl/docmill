@@ -17,6 +17,7 @@ keep shared-file edits coordinated and stage only your own changes.
 | `pkg/parser` | Public native backend and PDF operations. |
 | `pkg/parser/internal` | PDF objects, syntax, encryption, document structure, page content, fonts, and text decoding. |
 | `pkg/pdf` | Backend interfaces, extraction options, reading order, and document assembly. |
+| `pkg/pdfhttp` | HTTP handler that serves a page-ordered PDF by byte range and by page interval. |
 | `pkg/table`, `pkg/render` | Table reconstruction and Markdown output. |
 | `pkg/page`, `pkg/geom`, `pkg/textline`, `pkg/forms` | Shared extraction, geometry, text-line, and form helpers. |
 | `cmd/docmill` | CLI commands; check dispatch and help before documenting a command. |

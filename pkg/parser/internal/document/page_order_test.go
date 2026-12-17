@@ -1,0 +1,246 @@
+package document
+
+import (
+	"bytes"
+	"compress/zlib"
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/ivanvanderbyl/docmill/v2/pkg/parser/internal/objects"
+	"github.com/ivanvanderbyl/docmill/v2/pkg/parser/internal/parser"
+	"github.com/stretchr/testify/require"
+)
+
+const (
+	pageOrderFirstContent  = 6
+	pageOrderSecondContent = 5
+	pageOrderSharedFont    = 9
+)
+
+// pageOrderPDF numbers its objects against page order: the second page's
+// content precedes the first page's, and the shared font program comes last.
+// The first page links to the second, and both pages use the font.
+func pageOrderPDF(t *testing.T) *Document {
+	t.Helper()
+
+	// The font program is large enough to push later offsets past 64 KB, so
+	// the cross-reference stream needs three-byte offsets.
+	fontProgram := "SHARED_FONT" + strings.Repeat("f", 70<<10)
+	d, e := Open(buildPDF([]string{
+		"<< /Type /Catalog /Pages 2 0 R /Outlines 10 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 400] >>",
+		"<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Resources << /Font << /F1 8 0 R >> >> /Annots [7 0 R] >>",
+		"<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F1 8 0 R >> >> >>",
+		"<< /Length 11 >>\nstream\nSECOND_PAGE\nendstream",
+		"<< /Length 10 >>\nstream\nFIRST_PAGE\nendstream",
+		"<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /Dest [4 0 R /Fit] >>",
+		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /FontFile 9 0 R >>",
+		fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(fontProgram), fontProgram),
+		"<< /Type /Outlines /Count 0 /Title (document outline) >>",
+	}, "1 0 R"))
+	require.Equal(t, parser.Success, e)
+
+	return d
+}
+
+func writePageOrdered(t *testing.T, d *Document) ([]byte, PageOrderedLayout) {
+	t.Helper()
+
+	var out bytes.Buffer
+	layout, err := d.WritePageOrdered(context.Background(), &out)
+	require.NoError(t, err)
+
+	return out.Bytes(), layout
+}
+
+func TestWritePageOrderedPlacesObjectsByPage(t *testing.T) {
+	out, layout := writePageOrdered(t, pageOrderPDF(t))
+
+	require.Len(t, layout.PageOffsets, 3)
+	first := bytes.Index(out, []byte("FIRST_PAGE"))
+	second := bytes.Index(out, []byte("SECOND_PAGE"))
+	shared := bytes.Index(out, []byte("SHARED_FONT"))
+
+	// Each page's content lies in its own section even though the source
+	// stores the second page's content first.
+	require.GreaterOrEqual(t, int64(first), layout.PageOffsets[0])
+	require.Less(t, int64(first), layout.PageOffsets[1])
+	// The link from the first page must not pull the second page's content
+	// into the first page's section.
+	require.GreaterOrEqual(t, int64(second), layout.PageOffsets[1])
+	require.Less(t, int64(second), layout.PageOffsets[2])
+	// An object both pages use belongs to neither page's section.
+	require.GreaterOrEqual(t, int64(shared), layout.PageOffsets[2])
+}
+
+func TestWritePageOrderedKeepsDocument(t *testing.T) {
+	source := pageOrderPDF(t)
+	out, _ := writePageOrdered(t, source)
+
+	require.True(t, bytes.HasPrefix(out, []byte("%PDF-1.7\r\n")))
+	requireCrossReferenceStream(t, out)
+	got, e := Open(out)
+	require.Equal(t, parser.Success, e)
+	require.Equal(t, 2, got.GetPageCount())
+
+	// Object numbers are unchanged, so every reference still resolves to the
+	// object it named in the source.
+	for i := range 2 {
+		require.Equal(t, source.GetPageDict(i).GetObjNum(), got.GetPageDict(i).GetObjNum())
+	}
+	firstPage := got.GetPageDict(0)
+	require.Equal(t, "FIRST_PAGE", streamText(t, firstPage.GetStreamFor("Contents")))
+	require.Equal(t, "SECOND_PAGE", streamText(t, got.GetPageDict(1).GetStreamFor("Contents")))
+	require.Equal(t, 300, firstPage.GetDictFor("Parent").GetArrayFor("MediaBox").GetIntegerAt(2))
+
+	link := firstPage.GetArrayFor("Annots").GetDictAt(0)
+	require.Same(t, got.GetPageDict(1), link.GetArrayFor("Dest").GetDictAt(0))
+
+	font := firstPage.GetDictFor("Resources").GetDictFor("Font").GetDictFor("F1")
+	require.Same(t, font, got.GetPageDict(1).GetDictFor("Resources").GetDictFor("Font").GetDictFor("F1"))
+	require.True(t, strings.HasPrefix(streamText(t, font.GetStreamFor("FontFile")), "SHARED_FONT"))
+
+	// Unlike page copying, catalog-level structures survive.
+	outlines := objects.ToDictionary(got.GetOrParseIndirectObject(10))
+	require.NotNil(t, outlines)
+	require.Equal(t, "document outline", outlines.GetByteStringFor("Title"))
+}
+
+var crossReferenceStreamPattern = regexp.MustCompile(
+	`^\d+ 0 obj\r\n<<.*/Columns (\d+) .*/Length (\d+) .*/Size (\d+) .*/W \[1 (\d+) 2\].*>>\r\nstream\r\n`,
+)
+
+// requireCrossReferenceStream decodes the cross-reference stream without the
+// parser, which silently recovers from a malformed one by scanning the file.
+// Every in-use entry must point at its object, and every packed entry must
+// name an in-use object stream.
+func requireCrossReferenceStream(t *testing.T, out []byte) {
+	t.Helper()
+
+	var offset int
+	tail := out[bytes.LastIndex(out, []byte("startxref")):]
+	_, err := fmt.Sscanf(string(tail), "startxref\r\n%d", &offset)
+	require.NoError(t, err)
+
+	match := crossReferenceStreamPattern.FindSubmatch(out[offset:])
+	require.NotNil(t, match, "cross-reference stream dictionary")
+	fields := make([]int, 4)
+	for i := range fields {
+		fields[i], err = strconv.Atoi(string(match[i+1]))
+		require.NoError(t, err)
+	}
+	columns, length, size, width := fields[0], fields[1], fields[2], fields[3]
+	require.Equal(t, 1+width+2, columns)
+
+	body := out[offset+len(match[0]):]
+	reader, err := zlib.NewReader(bytes.NewReader(body[:length]))
+	require.NoError(t, err)
+	rows, err := io.ReadAll(reader)
+	require.NoError(t, err)
+	require.Len(t, rows, size*(1+columns))
+
+	kinds := make([]byte, size)
+	values := make([]int, size)
+	row := make([]byte, columns)
+	for objNum := range size {
+		encoded := rows[objNum*(1+columns):][:1+columns]
+		require.Equal(t, byte(2), encoded[0], "PNG Up row filter")
+		for i := range row {
+			row[i] += encoded[1+i]
+		}
+		kinds[objNum] = row[0]
+		for _, b := range row[1 : 1+width] {
+			values[objNum] = values[objNum]<<8 | int(b)
+		}
+	}
+
+	for objNum, kind := range kinds {
+		switch kind {
+		case 1:
+			header := fmt.Sprintf("%d 0 obj\r\n", objNum)
+			require.True(t, bytes.HasPrefix(out[values[objNum]:], []byte(header)), "object %d offset", objNum)
+		case 2:
+			require.Equal(t, byte(1), kinds[values[objNum]], "object %d stream", objNum)
+		}
+	}
+}
+
+func streamText(t *testing.T, stream *objects.Stream) string {
+	t.Helper()
+
+	require.NotNil(t, stream)
+	acc := objects.NewStreamAcc(stream)
+	acc.LoadAllDataFiltered()
+
+	return strings.TrimSpace(string(acc.GetSpan()))
+}
+
+// A section with more objects than one object stream holds must split them
+// across streams without losing any.
+func TestWritePageOrderedSplitsLargeSections(t *testing.T) {
+	const annotations = 2*objectStreamCapacity + 3
+
+	objs := []string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+	}
+	var refs strings.Builder
+	for i := range annotations {
+		fmt.Fprintf(&refs, "%d 0 R ", 4+i)
+	}
+	objs = append(objs, "<< /Type /Page /Parent 2 0 R /Annots ["+refs.String()+"] >>")
+	for i := range annotations {
+		objs = append(objs, fmt.Sprintf("<< /Type /Annot /Subtype /Text /Rect [0 0 1 1] /Contents (note %d) >>", i))
+	}
+	d, e := Open(buildPDF(objs, "1 0 R"))
+	require.Equal(t, parser.Success, e)
+
+	out, _ := writePageOrdered(t, d)
+
+	requireCrossReferenceStream(t, out)
+	got, e := Open(out)
+	require.Equal(t, parser.Success, e)
+	annots := got.GetPageDict(0).GetArrayFor("Annots")
+	require.Equal(t, annotations, annots.Len())
+	for i := range annotations {
+		require.Equal(t, fmt.Sprintf("note %d", i), annots.GetDictAt(i).GetByteStringFor("Contents"))
+	}
+}
+
+func TestWritePageOrderedReportsFailures(t *testing.T) {
+	d := pageOrderPDF(t)
+
+	_, err := d.WritePageOrdered(context.Background(), nil)
+	require.Error(t, err)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var out bytes.Buffer
+	_, err = d.WritePageOrdered(ctx, &out)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Empty(t, out.Bytes())
+
+	_, err = d.WritePageOrdered(context.Background(), shortPageWriter{})
+	require.ErrorIs(t, err, io.ErrShortWrite)
+}
+
+func TestWritePageOrderedQPDFValidation(t *testing.T) {
+	qpdf, err := exec.LookPath("qpdf")
+	if err != nil {
+		t.Skip("qpdf is not installed")
+	}
+
+	out, _ := writePageOrdered(t, pageOrderPDF(t))
+	path := filepath.Join(t.TempDir(), "ordered.pdf")
+	require.NoError(t, os.WriteFile(path, out, 0600))
+	log, err := exec.Command(qpdf, "--check", path).CombinedOutput()
+	require.NoError(t, err, string(log))
+}

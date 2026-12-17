@@ -1,7 +1,8 @@
 # Native PDF operations
 
-The native `parser.Backend` supports PDF page copying, merging, image extraction,
-attachment enumeration, and password-protected documents. These APIs operate in
+The native `parser.Backend` supports PDF page copying, merging, page-ordered
+output for HTTP range requests, image extraction, attachment enumeration, and
+password-protected documents. These APIs operate in
 memory and do not require pdfcpu or a PDFium shared library. For installation,
 complete examples, ownership, and error handling, start with the
 [integration guide](integration.md).
@@ -39,6 +40,83 @@ the file and does not preserve digital signatures. See the
 `parser.MergePDFs(ctx, first, second)` combines every page from PDF byte slices.
 For password-protected inputs, open each document with its password and use
 `WritePageSelections`.
+
+## Serve page ranges over HTTP
+
+A viewer that loads a PDF with HTTP range requests, such as PDF.js, downloads
+only the bytes it needs for the pages on screen. How many bytes that is depends
+on where the file stores each page's objects. `doc.WritePageOrdered(ctx, writer)`
+rewrites the whole document so that the objects of each page are stored
+together, and returns a `parser.PageOrderedLayout` that records where each page
+starts.
+
+The output has these parts, in file order:
+
+1. One section per page, in page order. A section holds the objects that only
+   that page uses, such as its content streams, images, and annotations.
+2. Objects that more than one page uses, such as fonts. They are grouped by the
+   first page that uses them.
+3. Document-level objects, such as outlines, named destinations, the structure
+   tree, and the AcroForm field tree.
+4. The page dictionaries, the page tree, the catalog, and the cross-reference
+   stream.
+
+`layout.PageOffsets` has one entry per page and a final entry that ends the last
+page section. `layout.ByteRange(start, end)` returns the offset and length of
+the sections for the zero-based half-open page interval `[start, end)`.
+
+Unlike `WritePages`, the output keeps every page and every catalog-level
+structure, and each object keeps its object number. The writer packs non-stream
+objects into compressed object streams and writes a cross-reference stream, so
+the output declares PDF 1.5 or later. Like `WritePDF`, the output is
+unencrypted and does not preserve digital signatures. `WritePageOrdered` writes
+to the writer as it serialises, so a failed write can leave partial output.
+
+The `pdfhttp` package serves the rewritten document:
+
+```go
+handler, err := pdfhttp.NewHandler(ctx, doc)
+if err != nil {
+	return fmt.Errorf("prepare PDF for range requests: %w", err)
+}
+mux := http.NewServeMux()
+mux.Handle("/documents/report.pdf", handler)
+```
+
+The fragment uses `fmt`, `net/http`, and
+`github.com/ivanvanderbyl/docmill/v2/pkg/pdfhttp`. It assumes `doc` is an open
+`*parser.Document`.
+
+`NewHandler` rewrites the document once and keeps the result in memory. The
+source document and the rewritten copy are both in memory during that call.
+The handler holds only the rewritten copy, does not change after construction,
+and serves concurrent requests. It answers `GET` and `HEAD` in two forms:
+
+- Without a query, it serves the whole document. It supports `Range`,
+  `If-Range`, and `If-None-Match`, and sends an `ETag` derived from the
+  rewritten bytes. Point a range-loading viewer at this URL.
+- With `start` and `end` query parameters, it serves the bytes of the page
+  sections for the zero-based half-open page interval `[start, end)` as one
+  response. The `Docmill-Byte-Range` response header gives the position of
+  those bytes in the document as `bytes first-last/total`, where `last` is
+  inclusive. An interval outside the document returns status 400.
+
+A page-interval response is a part of the document, not a PDF that a viewer can
+open. It holds the objects that only those pages use. A viewer also needs the
+end of the file and any shared objects, which it gets from the whole-document
+URL with range requests. Use a page-interval request to fetch pages ahead of
+the viewer, for example the next ten pages, and supply those bytes when the
+viewer asks for a range that they cover.
+
+The handler does not authenticate requests, set cache lifetimes, or limit
+document size. Apply those policies in your application.
+
+Whether a page-ordered file reduces transfer depends on the source file. In the
+[page-ordered output validation](benchmarks/2026-12-17-page-ordered-output.md),
+PDF.js downloaded about one third as many bytes to show a page of a file that
+groups objects by kind. It downloaded about one third more for one
+5,364-page file that already stored each page's objects together. Measure
+your own documents before you adopt page-ordered output for them.
 
 ## Extract images
 
@@ -86,8 +164,8 @@ Ghostscript, qpdf, and Poppler use.
 Mixed stream and string crypt filters and unsupported security handlers return
 an error. Identity crypt-filter configurations still require password
 authentication; this is stricter than PDFium's no-encryption shortcut. `doc.IsEncrypted(ctx)` identifies encrypted inputs even when they
-open with an empty user password. `WritePDF` and page-copy operations write
-unencrypted output. Passwords and access permissions are not copied to that
+open with an empty user password. `WritePDF`, `WritePageOrdered`, and page-copy
+operations write unencrypted output. Passwords and access permissions are not copied to that
 output.
 
 ## Inspect uploads

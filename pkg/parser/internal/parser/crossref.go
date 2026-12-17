@@ -57,8 +57,9 @@ type CrossRefTable struct {
 
 	// maxKey caches the largest object number (PDFium gets this O(1) from the
 	// ordered std::map's rbegin; a Go map would otherwise need an O(n) scan on
-	// every GetLastObjNum, which dominates content parsing). It is recomputed
-	// lazily when maxKeyDirty is set by a mutation.
+	// every GetLastObjNum, which dominates content parsing). Inserts raise it in
+	// place; it is recomputed lazily when maxKeyDirty is set by a mutation that
+	// can remove or replace entries.
 	maxKey      uint32
 	maxKeyDirty bool
 }
@@ -94,7 +95,8 @@ func (t *CrossRefTable) AddCompressed(objNum, archiveObjNum, archiveObjIndex uin
 	archive := t.objectsInfo[archiveObjNum]
 	archive.IsObjectStream = true
 	t.objectsInfo[archiveObjNum] = archive
-	t.maxKeyDirty = true
+	t.insertedKey(objNum)
+	t.insertedKey(archiveObjNum)
 }
 
 // AddNormal records objNum at the given file offset.
@@ -111,7 +113,7 @@ func (t *CrossRefTable) AddNormal(objNum uint32, genNum uint16, isObjectStream b
 	info.GenNum = genNum
 	info.Pos = pos
 	t.objectsInfo[objNum] = info
-	t.maxKeyDirty = true
+	t.insertedKey(objNum)
 }
 
 // SetFree marks objNum free.
@@ -124,7 +126,16 @@ func (t *CrossRefTable) SetFree(objNum uint32, genNum uint16) {
 	info.GenNum = genNum
 	info.Pos = 0
 	t.objectsInfo[objNum] = info
-	t.maxKeyDirty = true
+	t.insertedKey(objNum)
+}
+
+// insertedKey keeps the cached maximum current after an insert. An insert can
+// only raise the maximum, so loading a large cross-reference stream, which
+// reads the maximum between inserts, stays linear in its entry count.
+func (t *CrossRefTable) insertedKey(objNum uint32) {
+	if objNum > t.maxKey {
+		t.maxKey = objNum
+	}
 }
 
 // SetTrailer sets the trailer dictionary and its object number.

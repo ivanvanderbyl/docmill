@@ -81,3 +81,56 @@ func MergePDFs(ctx context.Context, inputs ...[]byte) ([]byte, error) {
 	}
 	return out.Bytes(), nil
 }
+
+// PageOrderedLayout locates the page sections of a PDF written by
+// WritePageOrdered.
+type PageOrderedLayout struct {
+	// PageOffsets holds one byte offset per page plus a final entry that ends
+	// the last page section. Zero-based page i occupies the bytes
+	// [PageOffsets[i], PageOffsets[i+1]). Bytes from the final entry to the end
+	// of the file hold objects shared between pages, document-level objects,
+	// the page dictionaries and page tree, and the cross-reference stream.
+	PageOffsets []int64
+}
+
+// PageCount returns the number of page sections.
+func (l PageOrderedLayout) PageCount() int {
+	return max(len(l.PageOffsets)-1, 0)
+}
+
+// ByteRange returns the contiguous bytes that hold the page sections in the
+// zero-based half-open page interval [start,end).
+func (l PageOrderedLayout) ByteRange(start, end int) (offset, length int64, err error) {
+	if start < 0 || end <= start || end > l.PageCount() {
+		return 0, 0, fmt.Errorf("page byte range: invalid range [%d,%d)", start, end)
+	}
+
+	return l.PageOffsets[start], l.PageOffsets[end] - l.PageOffsets[start], nil
+}
+
+// WritePageOrdered writes the whole document with the objects that only one
+// page uses stored contiguously, and returns where each page's objects start.
+// A reader that loads the file with HTTP range requests can then fetch those
+// objects for any page interval as one byte range.
+//
+// Unlike WritePages, the output keeps every page and the catalog-level
+// structures, with the same object numbers as WritePDF. Objects used by more
+// than one page, such as fonts, are stored once after the page sections and
+// are not part of any page's byte range. Page dictionaries and the page tree
+// are stored together near the end of the file. Non-stream objects are packed
+// into object streams, so the output declares PDF 1.5 or later. Like WritePDF,
+// the output is unencrypted and does not preserve digital signatures. Output
+// is streamed to w, so an error after validation can leave partial output.
+func (d *Document) WritePageOrdered(ctx context.Context, w io.Writer) (PageOrderedLayout, error) {
+	if d == nil {
+		return PageOrderedLayout{}, fmt.Errorf("write page-ordered PDF: nil document")
+	}
+	layout, err := d.doc.WritePageOrdered(ctx, w)
+	if err != nil {
+		return PageOrderedLayout{}, err
+	}
+
+	return PageOrderedLayout{
+		PageOffsets: layout.PageOffsets,
+	}, nil
+}
