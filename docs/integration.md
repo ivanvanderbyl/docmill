@@ -1,8 +1,9 @@
 # Integrate Docmill in a Go application
 
 Use Docmill to extract Markdown from PDFs with embedded text, inspect PDF
-resources, or write PDFs through the native Go parser. This guide targets Go
-application developers. For individual operation contracts, see
+resources, write PDFs, or serve a PDF to a browser by page range. All of these
+use the native Go parser. This guide targets Go application developers. For
+individual operation contracts, see
 [Native PDF operations](pdf-operations.md) and
 [Signature images and verification](signatures.md).
 
@@ -198,6 +199,106 @@ For a file destination, write to a buffer or temporary file and publish it only
 after the operation succeeds. An `io.Writer` error can leave partial output.
 Reopen saved output when validating the file that will be delivered.
 
+## Serve a large PDF over HTTP
+
+A PDF viewer that loads by HTTP range request, such as PDF.js, downloads only
+the bytes it needs for the pages on screen. `pdfhttp.NewHandler` rewrites a
+document so that each page's objects are stored together, which can reduce
+those bytes, and serves the result. `WritePageOrdered` and the `pdfhttp`
+package are available from module version v2.0.12.
+
+This complete program serves one PDF at `http://localhost:8080/document.pdf`:
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"os"
+
+	"github.com/ivanvanderbyl/docmill/v2/pkg/parser"
+	"github.com/ivanvanderbyl/docmill/v2/pkg/pdfhttp"
+)
+
+func main() {
+	if err := run(context.Background(), os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, args []string) error {
+	if len(args) != 1 {
+		return fmt.Errorf("usage: serve input.pdf")
+	}
+	handler, err := newDocumentHandler(ctx, args[0])
+	if err != nil {
+		return err
+	}
+
+	mux := http.NewServeMux()
+	mux.Handle("/document.pdf", handler)
+
+	return http.ListenAndServe("localhost:8080", mux)
+}
+
+func newDocumentHandler(ctx context.Context, path string) (*pdfhttp.Handler, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read PDF: %w", err)
+	}
+
+	backend := parser.NewBackend()
+	defer backend.Close()
+
+	doc, err := backend.OpenBytes(ctx, data)
+	if err != nil {
+		return nil, fmt.Errorf("open PDF: %w", err)
+	}
+	defer doc.Close()
+
+	handler, err := pdfhttp.NewHandler(ctx, doc.(*parser.Document))
+	if err != nil {
+		return nil, fmt.Errorf("prepare PDF for range requests: %w", err)
+	}
+
+	return handler, nil
+}
+```
+
+The handler answers two kinds of request:
+
+```bash
+# A byte range of the whole document, as a range-loading viewer requests it.
+curl -s -o /dev/null -D - -H 'Range: bytes=0-1023' http://localhost:8080/document.pdf
+
+# The bytes of the first two pages, as one response.
+curl -s -o pages.bin -D - 'http://localhost:8080/document.pdf?start=0&end=2'
+```
+
+The first request returns status 206 with a `Content-Range` header. The second
+returns status 200 with a `Docmill-Byte-Range` header that gives the position
+of the returned bytes in the document. Page indices are zero-based and `end` is
+exclusive. A page-interval response is a part of the document, not a PDF that a
+viewer can open.
+
+Before you serve a document this way, check these consequences:
+
+- The served copy is unencrypted and does not preserve digital signatures.
+- The handler keeps one rewritten copy of the document in memory until your
+  application releases the handler. The source bytes and the open document are
+  not retained after `NewHandler` returns.
+- The handler does not authenticate requests, set cache lifetimes, or limit
+  document size.
+- The reduction in transfer depends on how the source file orders its objects.
+  A file that already stores each page's objects together can need more bytes
+  after the rewrite.
+
+See [page ranges over HTTP](pdf-operations.md#serve-page-ranges-over-http) for
+the file layout, the response contract, and the measured results.
+
 ## Manage ownership and concurrency
 
 - Pass a request-scoped context through opening, extraction, inspection, and
@@ -209,6 +310,9 @@ Reopen saved output when validating the file that will be delivered.
 - Read-only text, image, attachment, form-value, and active-content operations
   can share a native document. Full, page-ordered, and selected-page exports
   are covered by the same concurrent-read regression tests.
+- A `pdfhttp.Handler` does not change after construction and serves concurrent
+  requests. Each handler holds a full rewritten copy of its document, so bound
+  the number and size of the documents that your service keeps handlers for.
 - Serialise form mutations with reads and exports, or use separate document
   instances. Do not infer concurrent-mutation support from concurrent-read tests.
 - Treat returned data as caller-owned results. Do not modify shared results
