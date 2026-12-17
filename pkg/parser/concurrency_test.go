@@ -111,6 +111,13 @@ func runConcurrentPDFOperations(t *testing.T, data []byte, shared *parser.Docume
 			}
 			return checkConcurrentExport(out.Bytes(), 1)
 		},
+		"page order": func(d *parser.Document) error {
+			var out bytes.Buffer
+			if _, err := d.WritePageOrdered(context.Background(), &out); err != nil {
+				return err
+			}
+			return checkConcurrentExport(out.Bytes(), 1)
+		},
 		"pages": func(d *parser.Document) error {
 			var out bytes.Buffer
 			if err := d.WritePages(context.Background(), &out, []int{0, 0}); err != nil {

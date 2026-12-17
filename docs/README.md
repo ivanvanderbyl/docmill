@@ -6,8 +6,9 @@
   extraction, handle errors, and manage output and concurrency.
 - [Guidance for consuming agents](agent-consumers.md): integrate Docmill or
   replace another library while preserving the application's contract.
-- [Native PDF operations](pdf-operations.md): page copying and merging, image
-  formats, encryption, attachments, and active-content inspection.
+- [Native PDF operations](pdf-operations.md): page copying and merging,
+  page-ordered output for HTTP range requests, image formats, encryption,
+  attachments, and active-content inspection.
 - [Signature images, signing, and verification](signatures.md): visible image placement,
   cryptographic signing,
   signature metadata, byte integrity, certificate trust, and coverage.
@@ -23,7 +24,8 @@
   configuration, and cross-tool evaluation.
 - [Native PDF operation validation](benchmarks/2026-11-09-native-pdf-operations.md)
   [signature operation validation](benchmarks/2026-11-09-signature-operations.md),
-  and [cryptographic signing validation](benchmarks/2026-11-09-pdf-signing.md):
+  [cryptographic signing validation](benchmarks/2026-11-09-pdf-signing.md),
+  and [page-ordered output validation](benchmarks/2026-12-17-page-ordered-output.md):
   dated evidence with its scope and limits.
 - [Historical incident regressions](pdf-incident-regressions.md): public
   regression cases and what they establish.

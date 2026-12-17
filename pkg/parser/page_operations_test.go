@@ -53,3 +53,37 @@ func TestMergePDFsRejectsInvalidInputs(t *testing.T) {
 	require.Error(t, parser.WritePageSelections(context.Background(), &out, []parser.PageSelection{{Document: nil}}))
 	require.Empty(t, out.Bytes())
 }
+
+func TestPageOrderedLayoutByteRange(t *testing.T) {
+	ctx := context.Background()
+	input := singlePagePDF(t, "BT (page) Tj ET")
+	merged, err := parser.MergePDFs(ctx, input, input, input)
+	require.NoError(t, err)
+	opened, err := parser.NewBackend().OpenBytes(ctx, merged)
+	require.NoError(t, err)
+
+	var out bytes.Buffer
+	layout, err := opened.(*parser.Document).WritePageOrdered(ctx, &out)
+	require.NoError(t, err)
+	require.Equal(t, 3, layout.PageCount())
+
+	// A page interval is the span from its first page's start to the start of
+	// the page after its last, so adjacent intervals tile without gaps.
+	offset, length, err := layout.ByteRange(1, 3)
+	require.NoError(t, err)
+	require.Equal(t, layout.PageOffsets[1], offset)
+	require.Equal(t, layout.PageOffsets[3]-layout.PageOffsets[1], length)
+	require.Positive(t, length)
+	require.LessOrEqual(t, offset+length, int64(out.Len()))
+
+	for _, bounds := range [][2]int{{-1, 1}, {0, 4}, {2, 2}, {3, 2}} {
+		_, _, err := layout.ByteRange(bounds[0], bounds[1])
+		require.Error(t, err)
+	}
+	_, _, err = parser.PageOrderedLayout{}.ByteRange(0, 1)
+	require.Error(t, err)
+
+	var nilDocument *parser.Document
+	_, err = nilDocument.WritePageOrdered(ctx, &out)
+	require.Error(t, err)
+}
