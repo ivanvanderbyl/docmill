@@ -1,3 +1,11 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/logo-light.png">
+    <img src="docs/assets/logo-light.png" alt="docmill logo" width="200">
+  </picture>
+</p>
+
 # docmill
 
 **Fast, deterministic PDF → Markdown in pure Go.**
