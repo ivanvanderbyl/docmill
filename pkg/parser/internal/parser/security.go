@@ -11,6 +11,7 @@ import (
 	"crypto/subtle"
 	"encoding/binary"
 	"errors"
+	"slices"
 
 	"github.com/ivanvanderbyl/docmill/v2/pkg/parser/internal/objects"
 )
@@ -132,10 +133,21 @@ func validSecurityEntries(d *objects.Dictionary, revision int) bool {
 	return len(d.GetByteStringFor("O")) >= 48 && len(d.GetByteStringFor("U")) >= 48 && len(d.GetByteStringFor("OE")) == 32 && len(d.GetByteStringFor("UE")) == 32 && len(d.GetByteStringFor("Perms")) == 16
 }
 
+// handlerVersions lists the /V values accepted for each standard security
+// handler revision (/R). Revision 3 takes a variable-length key (/V 2), and
+// also a 40-bit key (/V 1): ISO 32000-1 table 21 requires revision 3 whenever
+// a document uses revision 3 permission flags, whatever its key length.
+var handlerVersions = map[int][]int{
+	2: {1},
+	3: {1, 2},
+	4: {4},
+	5: {5},
+	6: {5},
+}
+
 func standardCipher(d *objects.Dictionary) (*securityHandler, int, Error) {
 	v, r := d.GetIntegerFor("V"), d.GetIntegerFor("R")
-	validVersion := map[int]int{2: 1, 3: 2, 4: 4, 5: 5, 6: 5}
-	if d.GetNameFor("Filter") != "Standard" || validVersion[r] != v || v == 0 {
+	if d.GetNameFor("Filter") != "Standard" || !slices.Contains(handlerVersions[r], v) {
 		return nil, 0, HandlerError
 	}
 	h := &securityHandler{revision: r, metadata: d.GetBooleanFor("EncryptMetadata", true)}
@@ -254,11 +266,26 @@ type legacySecurity struct {
 func legacyPasswordKey(d *objects.Dictionary, password, id []byte, n, revision int) []byte {
 	c := legacySecurity{dict: d, id: id, length: n, revision: revision}
 	if len(password) > 0 {
-		if key := c.userKey(c.ownerUser(password)); key != nil {
-			return key
+		for _, roundLength := range c.ownerRoundLengths() {
+			if key := c.userKey(c.ownerUser(password, roundLength)); key != nil {
+				return key
+			}
 		}
 	}
 	return c.userKey(password)
+}
+
+// ownerRoundLengths lists how many digest bytes each of the 50 revision 3
+// rounds may hash when deriving the owner key. ISO 32000-1 Algorithm 3 and
+// PDFium hash the whole digest. Ghostscript, qpdf, and Poppler hash only the
+// first key-length bytes, which differs for keys shorter than the digest.
+// Trying both is safe because userKey verifies each candidate against /U.
+func (c legacySecurity) ownerRoundLengths() []int {
+	if c.revision < 3 || c.length >= md5.Size {
+		return []int{md5.Size}
+	}
+
+	return []int{md5.Size, c.length}
 }
 
 func (c legacySecurity) fileKey(password []byte, ignoreMetadata bool) []byte {
@@ -305,11 +332,14 @@ func (c legacySecurity) userKey(password []byte) []byte {
 	return nil
 }
 
-func (c legacySecurity) ownerUser(password []byte) []byte {
+// ownerUser decrypts /O with the key derived from an owner password and
+// returns the padded user password it holds. roundLength is the number of
+// digest bytes hashed in each revision 3 round.
+func (c legacySecurity) ownerUser(password []byte, roundLength int) []byte {
 	digest := md5Bytes(padPassword(password))
 	if c.revision >= 3 {
 		for range 50 {
-			digest = md5Bytes(digest)
+			digest = md5Bytes(digest[:roundLength])
 		}
 	}
 	owner := []byte(c.dict.GetByteStringFor("O"))[:32]

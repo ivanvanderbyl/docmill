@@ -20,3 +20,55 @@ for name,password,bits,opts in cases:
 
 # The crypt filter length takes precedence over the document Length for V4.
 (p/"r4-filter-length.pdf").write_bytes((p/"r4.pdf").read_bytes().replace(b"/Length 128", b"/Length 040", 1))
+
+# qpdf cannot write a 40-bit key with revision 3 (/V 1 /R 3), which ISO 32000-1
+# permits and Ghostscript produces. Build it here from the standard security
+# handler algorithms, then let qpdf confirm the passwords it can.
+#
+# Implementations disagree on the 50 MD5 rounds that derive the owner key when
+# the key is shorter than 16 bytes. ISO 32000-1 Algorithm 3 and PDFium hash the
+# whole 16-byte digest. Ghostscript, qpdf, and Poppler hash only the first
+# key-length bytes. One fixture is written for each derivation.
+import hashlib
+PAD=bytes.fromhex('28BF4E5E4E758A4164004E56FFFA01082E2E00B6D0683E802F0CA9FE6453697A')
+def rc4(key,data):
+ s=list(range(256));j=0
+ for i in range(256):j=(j+s[i]+key[i%len(key)])%256;s[i],s[j]=s[j],s[i]
+ i=j=0;result=bytearray()
+ for byte in data:i=(i+1)%256;j=(j+s[i])%256;s[i],s[j]=s[j],s[i];result.append(byte^s[(s[i]+s[j])%256])
+ return bytes(result)
+def md5(data):return hashlib.md5(data).digest()
+def padded(password):return (password+PAD)[:32]
+def rounds(key,data):
+ for i in range(20):data=rc4(bytes(b^i for b in key),data)
+ return data
+N=5;P=-28;ID=bytes.fromhex('31415926535897932384626433832795')
+def write_rc4_40_revision_3(name,owner_round_bytes,qpdf_passwords):
+ owner_key=md5(padded(b'owner'))
+ for _ in range(50):owner_key=md5(owner_key[:owner_round_bytes])
+ O=rounds(owner_key[:N],padded(b'user'))
+ file_key=md5(padded(b'user')+O+P.to_bytes(4,'little',signed=True)+ID)
+ for _ in range(50):file_key=md5(file_key[:N])
+ file_key=file_key[:N]
+ U=rounds(file_key,md5(PAD+ID))+bytes(16)
+ def encrypt(number,data):return rc4(md5(file_key+number.to_bytes(3,'little')+bytes(2))[:N+5],data)
+ def stream(number,dictionary,data):
+  data=encrypt(number,data)
+  return dictionary+b' /Length '+str(len(data)).encode()+b' >>\nstream\n'+data+b'\nendstream'
+ secured=list(objs)
+ secured[4]=stream(5,b'<<',content)
+ secured[5]=b'<< /FT /Tx /T <'+encrypt(6,b'private').hex().encode()+b'> /V <'+encrypt(6,b'Hidden value').hex().encode()+b'> >>'
+ secured[6]=stream(7,b'<< /Type /Metadata /Subtype /XML',b'<secret>1</secret>\n')
+ secured.append(b'<< /Filter /Standard /V 1 /R 3 /Length 40 /P '+str(P).encode()+b' /O <'+O.hex().encode()+b'> /U <'+U.hex().encode()+b'> >>')
+ out=b'%PDF-1.7\n';offsets=[0]
+ for i,obj in enumerate(secured,1):
+  offsets.append(len(out));out+=str(i).encode()+b' 0 obj\n'+obj+b'\nendobj\n'
+ x=len(out);out+=b'xref\n0 9\n0000000000 65535 f \n'
+ for offset in offsets[1:]:out+=f'{offset:010d} 00000 n \n'.encode()
+ out+=b'trailer << /Size 9 /Root 1 0 R /Encrypt 8 0 R /ID [<'+ID.hex().encode()+b'> <'+ID.hex().encode()+b'>] >>\n'+f'startxref\n{x}\n%%EOF\n'.encode()
+ (p/name).write_bytes(out)
+ for password in qpdf_passwords:
+  subprocess.run(['qpdf','--password='+password,'--check',str(p/name)],check=True,stdout=subprocess.DEVNULL)
+write_rc4_40_revision_3('r3-40-bit.pdf',N,['user','owner'])
+# qpdf derives the owner key the other way, so it can confirm only the user password here.
+write_rc4_40_revision_3('r3-40-bit-full-digest-owner.pdf',16,['user'])

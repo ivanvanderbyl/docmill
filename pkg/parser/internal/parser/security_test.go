@@ -17,6 +17,7 @@ func TestStandardSecurityConfiguration(t *testing.T) {
 		want                                   Error
 	}{
 		{"rc4", 3, 2, 128, "", "", "", "", Success},
+		{"rc4 40-bit key with revision 3", 3, 1, 40, "", "", "", "", Success},
 		{"invalid revision pair", 6, 4, 256, "AESV3", "StdCF", "StdCF", "", HandlerError},
 		{"invalid rc4 length", 3, 2, 264, "", "", "", "", HandlerError},
 		{"aes128", 4, 4, 128, "AESV2", "StdCF", "StdCF", "", Success},

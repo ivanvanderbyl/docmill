@@ -78,6 +78,11 @@ password. `OpenBytes` tries the empty password. Use `errors.Is` to distinguish
 `parser.ErrUnsupportedEncryption`, and `parser.ErrInvalidPDF`.
 
 The standard security handler supports revisions 2 through 6 with RC4 or AES.
+Revision 3 is accepted with a 40-bit key (`/V 1`) and with a longer key
+(`/V 2`). For a revision 3 key shorter than 128 bits, PDF producers derive the
+owner key in two different ways. The handler accepts an owner password under
+the derivation in ISO 32000-1, which PDFium uses, and under the derivation that
+Ghostscript, qpdf, and Poppler use.
 Mixed stream and string crypt filters and unsupported security handlers return
 an error. Identity crypt-filter configurations still require password
 authentication; this is stricter than PDFium's no-encryption shortcut. `doc.IsEncrypted(ctx)` identifies encrypted inputs even when they
