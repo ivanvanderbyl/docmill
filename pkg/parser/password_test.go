@@ -21,7 +21,10 @@ func TestPasswordConformance(t *testing.T) {
 	require.NoError(t, err)
 	expectedCells, err := pg.TextCells(context.Background())
 	require.NoError(t, err)
-	for _, name := range []string{"r2", "r3", "r4", "r5", "r6", "r4-clear-metadata", "r4-filter-length", "r6-object-streams"} {
+	// The two 40-bit revision 3 fixtures differ in how their owner key was
+	// derived: Ghostscript, qpdf, and Poppler hash the first five digest bytes
+	// in each round, and ISO 32000-1 and PDFium hash all sixteen.
+	for _, name := range []string{"r2", "r3", "r3-40-bit", "r3-40-bit-full-digest-owner", "r4", "r5", "r6", "r4-clear-metadata", "r4-filter-length", "r6-object-streams"} {
 		for _, password := range []string{"user", "owner"} {
 			t.Run(name+"/"+password, func(t *testing.T) {
 				data, err := os.ReadFile("testdata/security/" + name + ".pdf")
