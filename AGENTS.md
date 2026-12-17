@@ -63,7 +63,7 @@ Apply these rules to handwritten Go code, including tests and examples.
 
 ## Optimisation Principles
 
-This project is building a generalised PDF to Markdown converter. Optimisations must improve real-world extraction, not just local benchmark scores. The target is state-of-the-art latency per page and accuracy for text, tables, headings, lists, formatting, and reading order across a broad range of documents.
+Docmill's extraction pipeline is a generalised PDF to Markdown converter. Optimisations must improve real-world extraction, not just local benchmark scores. The target is state-of-the-art latency per page and accuracy for text, tables, headings, lists, formatting, and reading order across a broad range of documents.
 
 Use benchmarks to measure speed, quality, and regressions. Do not tune implementation behaviour to the benchmark corpus, file names, document IDs, fixture paths, hashes, exact strings, titles, publisher templates, or any other corpus-specific signal.
 

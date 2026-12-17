@@ -9,7 +9,8 @@ For changes inside Docmill, read the root [AGENTS.md](../AGENTS.md).
 1. Inspect the consumer's `go.mod`, module replacements, current PDF calls, and
    relevant tests. Verify the Docmill version and the available exported APIs.
 2. Identify each required operation separately: text conversion, page copying,
-   forms, images, upload inspection, or signatures. Choose APIs from the
+   HTTP serving, forms, images, upload inspection, or signatures. Choose APIs
+   from the
    [operation table](integration.md#choose-the-api).
 3. Record behaviour that must survive the change: page numbering, output order,
    duplicate pages, form values, metadata, error classification, encryption, and
@@ -39,8 +40,15 @@ For changes inside Docmill, read the root [AGENTS.md](../AGENTS.md).
 
 - Use page copying only when its documented exclusions are acceptable. Do not
   describe it as preserving whole-document forms, metadata, or signatures.
-- Account for plaintext output from whole-document writes, page copying, and
-  stamping when the source is encrypted.
+- Account for plaintext output from whole-document writes, page-ordered
+  output, page copying, and stamping when the source is encrypted. A
+  `pdfhttp.Handler` serves that plaintext output.
+- Keep authentication, cache lifetimes, and document-size limits in the
+  application when it serves a PDF with `pdfhttp`. The handler applies none of
+  them.
+- Treat a `pdfhttp` page-interval response as a part of the document. Do not
+  describe it as a PDF that a viewer can open, and do not claim a transfer
+  reduction without measuring the consumer's own documents.
 - Treat image extraction as resource extraction, not page rendering. A PNG or
   JPEG conversion does not add support for an unsupported PDF image codec.
 - Keep parsing success, active-content policy, signed-byte integrity,

@@ -8,22 +8,29 @@
 
 # docmill
 
-**Fast, deterministic PDF → Markdown in pure Go.**
+**A pure-Go PDF library: fast, deterministic Markdown conversion, and operations that read, rewrite, sign, and serve PDFs.**
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/ivanvanderbyl/docmill/v2.svg)](https://pkg.go.dev/github.com/ivanvanderbyl/docmill/v2)
 ![Go 1.27+](https://img.shields.io/badge/go-1.27%2B-00ADD8)
 ![License BSL 1.1](https://img.shields.io/badge/license-BSL%201.1-blue)
 
-docmill converts born-digital PDFs to clean Markdown — headings, paragraphs,
-lists, and tables — without a network call, an ML model, or a line of cgo. It
-ports the deterministic core of [Docling](https://github.com/docling-project/docling)
-to Go and drives it with a from-scratch, pure-Go PDF parsing engine modelled on
-[PDFium](https://pdfium.googlesource.com/pdfium/). The default converter runs without
-a PDFium shared library. It extracts embedded text and reconstructs document
-structure using deterministic algorithms.
+docmill is a Go library and CLI for working with PDFs. It calls no external
+service, loads no ML model, and contains no cgo. One from-scratch, pure-Go PDF
+parsing engine, modelled on [PDFium](https://pdfium.googlesource.com/pdfium/),
+does two kinds of work:
 
-Layout extraction uses geometry, font metrics, spacing, and document structure.
-Supported formats and extraction limits are described in the
+- **Convert PDFs to Markdown.** docmill turns born-digital PDFs into clean
+  Markdown with headings, paragraphs, lists, and tables. The pipeline ports the
+  deterministic core of [Docling](https://github.com/docling-project/docling)
+  to Go. It extracts embedded text and reconstructs document structure from
+  geometry, font metrics, spacing, and document structure.
+- **Operate on PDFs.** docmill copies and merges pages, rewrites a document so
+  that a browser can load any page range of a large file over HTTP, reads and
+  fills AcroForm fields, extracts images, opens password-protected files, and
+  creates and verifies digital signatures.
+
+Neither kind of work needs a PDFium shared library. Supported formats and the
+limits of each operation are described in the
 [integration guide](docs/integration.md).
 
 ## Highlights
@@ -42,6 +49,15 @@ Supported formats and extraction limits are described in the
   span a page break.
 - **AcroForm support.** Export field values, export field geometry and labels,
   or fill a form and write a new PDF.
+- **Page operations.** Copy, reorder, and merge pages, extract embedded images,
+  and inspect attachments and active content before you accept an upload.
+- **Page-range serving for large documents.** Rewrite a document so that each
+  page's objects are stored together, then serve it with the `pdfhttp` handler.
+  A viewer that loads by HTTP range request then downloads fewer bytes to show
+  a page when the source file stores that page's objects far apart.
+- **Encryption and signatures.** Open files protected with the standard
+  password handler, place signature images, sign with RSA or ECDSA keys, and
+  verify existing signatures.
 - **Observable.** Optional OpenTelemetry traces and metrics, disabled by default.
 
 ## Documentation
@@ -51,6 +67,7 @@ Supported formats and extraction limits are described in the
 | Integrate the Go library | [Integration guide](docs/integration.md) |
 | Agent updating a consuming application | [Consumer agent guide](docs/agent-consumers.md) |
 | Copy pages, extract images, or handle encrypted files | [Native PDF operations](docs/pdf-operations.md) |
+| Serve a large PDF to a browser by page range | [Serve page ranges over HTTP](docs/pdf-operations.md#serve-page-ranges-over-http) |
 | Place images or work with digital signatures | [Signature guide](docs/signatures.md) |
 | Change Docmill itself | [Repository guidance](AGENTS.md) |
 
@@ -95,7 +112,9 @@ docmill forms layout input.pdf              # per-page field boxes + labels as J
 docmill forms fill input.pdf out.pdf v.json # fill fields and write a new PDF
 ```
 
-`docmill help` lists every command.
+`docmill help` lists every command. The CLI covers conversion and AcroForm
+fields. Page copying, HTTP serving, image extraction, and signatures are
+library APIs.
 
 ## Library
 
@@ -153,6 +172,32 @@ detection. `pdf.ExtractMarkdownWithOptions` takes explicit options rather than
 merging them with these defaults. See [extraction options](docs/integration.md#set-extraction-options-explicitly)
 for inline formatting and bounded page concurrency.
 
+### Serve a large PDF by page range
+
+`pdfhttp.NewHandler` rewrites an open document once, so that each page's
+objects are stored together, and serves the result from memory:
+
+```go
+doc, err := backend.OpenBytes(ctx, data)
+if err != nil {
+	return fmt.Errorf("open PDF: %w", err)
+}
+defer doc.Close()
+
+handler, err := pdfhttp.NewHandler(ctx, doc.(*parser.Document))
+if err != nil {
+	return fmt.Errorf("prepare PDF for range requests: %w", err)
+}
+http.Handle("/report.pdf", handler)
+```
+
+Point a viewer that loads by HTTP range request, such as PDF.js, at that URL.
+Add `?start=10&end=20` to fetch the bytes of zero-based pages 10 through 19 in
+one response. The served copy is unencrypted and does not preserve digital
+signatures. The reduction in transfer depends on how the source file is
+ordered. See [Serve page ranges over HTTP](docs/pdf-operations.md#serve-page-ranges-over-http)
+for the contract and the measured results.
+
 ### Other PDF operations
 
 The native parser also supports page copying and merging, embedded-image
@@ -163,6 +208,12 @@ validation checks, and supported formats.
 PDF digital signatures, and certificate trust.
 
 ## How it works
+
+Both kinds of work start from the same parsed document. Markdown conversion
+reads positioned text from it. PDF operations read its objects and write new
+files from them.
+
+### Markdown conversion
 
 `pkg/pdf` defines a small `Backend`/`Document`/`Page` contract and runs a fixed
 pipeline over the text cells a backend returns:
@@ -181,11 +232,22 @@ parsing stack — object parsing, cross-reference tables, content streams, font
 and encoding handling, and Unicode mapping — that follows PDFium's parsing model
 where supported, including recovery paths for malformed input.
 
+### PDF operations
+
+The native `*parser.Document` exposes the parsed objects to operations that the
+backend contract does not cover. Page copying walks the objects that the
+selected pages reference and writes them to a new file with new object numbers.
+`WritePDF` serialises the whole document. `WritePageOrdered` serialises the
+whole document with each page's objects stored together, and `pkg/pdfhttp`
+serves that output by byte range and by page interval. Signing appends a PDF
+revision, so the bytes of an already-signed document are preserved.
+
 ### Packages
 
 | Package | Responsibility |
 | --- | --- |
-| `pkg/parser` | Pure-Go PDF parsing engine (the default backend). |
+| `pkg/parser` | Pure-Go PDF parsing engine (the default backend) and native PDF operations. |
+| `pkg/pdfhttp` | HTTP handler that serves a page-ordered PDF by byte range and by page interval. |
 | `pkg/pdf` | Backend interfaces and the extraction pipeline. |
 | `pkg/table` | OTSL parsing, grid reconstruction, borderless-table detection. |
 | `pkg/render` | Markdown serialisation. |
@@ -219,6 +281,14 @@ These numbers describe that run, not current releases of every tool. See the
 and the [reproduction workflow](benchmarks/dpbench/README.md). Compare runs only
 when their corpus, scoring, tool configuration, and hardware match.
 
+The [page-ordered output validation](docs/benchmarks/2026-12-17-page-ordered-output.md)
+measures a different quantity: the bytes PDF.js downloads to open a document
+and show its middle page. For a synthetic 5,000-page file that groups objects
+by kind, PDF.js downloaded 1,212 KB from the source and 341 KB from the
+page-ordered output. For a 5,364-page file that already stored each page's
+objects together, it downloaded 451 KB from the source and 606 KB from the
+page-ordered output.
+
 ## Observability
 
 docmill is instrumented with OpenTelemetry traces and metrics exported over
@@ -238,8 +308,12 @@ Setup, the span and metric reference, and an importable Grafana dashboard live i
 
 docmill targets born-digital PDFs. It does not yet handle scanned or image-only
 pages for text extraction (no OCR), mathematical formulas, or hyperlinks.
-Image extraction and encrypted documents have format-specific limits listed in
-[Native PDF operations](docs/pdf-operations.md).
+
+docmill does not render pages. Image extraction returns embedded image
+resources, not a page preview. Whole-document writes, page-ordered output, and
+page copying produce unencrypted output and do not preserve existing digital
+signatures. Image extraction and encrypted documents have format-specific
+limits listed in [Native PDF operations](docs/pdf-operations.md).
 
 ## Development
 
