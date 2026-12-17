@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/logo.png" alt="docmill logo" width="200">
+</p>
+
 # docmill
 
 **Fast, deterministic PDF → Markdown in pure Go.**
