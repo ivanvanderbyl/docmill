@@ -78,8 +78,14 @@ func (d *Document) GetPageDict(index int) *objects.Dictionary {
 	}
 	var leaves []*objects.Dictionary
 	d.collectLeaves(pages, map[*objects.Dictionary]struct{}{pages: {}}, &leaves)
+	// One walk resolves every page, so visiting all pages stays linear. A node
+	// can list more leaves than the declared page count.
+	for i, leaf := range leaves[:min(len(leaves), len(d.pageList))] {
+		if d.pageList[i] == 0 {
+			d.pageList[i] = leaf.GetObjNum()
+		}
+	}
 	if index < len(leaves) {
-		d.pageList[index] = leaves[index].GetObjNum()
 		return leaves[index]
 	}
 	return nil
