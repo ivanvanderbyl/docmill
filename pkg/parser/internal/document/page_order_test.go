@@ -23,7 +23,14 @@ const (
 	pageOrderFirstContent  = 6
 	pageOrderSecondContent = 5
 	pageOrderSharedFont    = 9
+
+	pageOrderFirstText  = "BT /F1 9 Tf (FIRST_PAGE) Tj ET"
+	pageOrderSecondText = "BT /F1 9 Tf (SECOND_PAGE) Tj ET"
 )
+
+func contentStream(content string) string {
+	return fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(content), content)
+}
 
 // pageOrderPDF numbers its objects against page order: the second page's
 // content precedes the first page's, and the shared font program comes last.
@@ -39,8 +46,8 @@ func pageOrderPDF(t *testing.T) *Document {
 		"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 400] >>",
 		"<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Resources << /Font << /F1 8 0 R >> >> /Annots [7 0 R] >>",
 		"<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F1 8 0 R >> >> >>",
-		"<< /Length 11 >>\nstream\nSECOND_PAGE\nendstream",
-		"<< /Length 10 >>\nstream\nFIRST_PAGE\nendstream",
+		contentStream(pageOrderSecondText),
+		contentStream(pageOrderFirstText),
 		"<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /Dest [4 0 R /Fit] >>",
 		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /FontFile 9 0 R >>",
 		fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(fontProgram), fontProgram),
@@ -108,12 +115,13 @@ func TestWritePageOrderedPlacesInheritedResources(t *testing.T) {
 		"<< /Type /Catalog /Pages 2 0 R >>",
 		"<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 3 /MediaBox [0 0 300 400] /Resources << /XObject << /Im1 7 0 R >> >> >>",
 		"<< /Type /Pages /Parent 2 0 R /Kids [4 0 R 5 0 R] /Count 2 /Resources << /XObject << /Im1 8 0 R >> >> >>",
-		"<< /Type /Page /Parent 3 0 R >>",
-		"<< /Type /Page /Parent 3 0 R /Resources << /XObject << /Im1 9 0 R >> >> >>",
-		"<< /Type /Page /Parent 2 0 R >>",
+		"<< /Type /Page /Parent 3 0 R /Contents 10 0 R >>",
+		"<< /Type /Page /Parent 3 0 R /Contents 10 0 R /Resources << /XObject << /Im1 9 0 R >> >> >>",
+		"<< /Type /Page /Parent 2 0 R /Contents 10 0 R >>",
 		imageStream("ROOT_NODE_IMAGE"),
 		imageStream("INTERMEDIATE_NODE_IMAGE"),
 		imageStream("OWN_IMAGE"),
+		contentStream("/Im1 Do"),
 	}, "1 0 R"))
 	require.Equal(t, parser.Success, e)
 
@@ -123,6 +131,155 @@ func TestWritePageOrderedPlacesInheritedResources(t *testing.T) {
 	requireInPageSection(t, out, layout, "INTERMEDIATE_NODE_IMAGE", 0)
 	requireInPageSection(t, out, layout, "OWN_IMAGE", 1)
 	requireInPageSection(t, out, layout, "ROOT_NODE_IMAGE", 2)
+}
+
+// When pages share one resource dictionary, each page gets its own dictionary
+// that lists only the XObjects it draws, so each image belongs to one page. A
+// page whose dictionary lists nothing unused keeps that dictionary.
+func TestWritePageOrderedTrimsSharedResources(t *testing.T) {
+	d, e := Open(buildPDF([]string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 300 400] /Resources << /XObject << /Im1 9 0 R /Im2 10 0 R /Im3 11 0 R >> /ExtGState << /GS1 << /LW 2 >> >> >> >>",
+		"<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>",
+		"<< /Type /Page /Parent 2 0 R /Contents 7 0 R >>",
+		"<< /Type /Page /Parent 2 0 R /Contents 8 0 R /Resources << /XObject << /Im3 11 0 R >> >> >>",
+		contentStream("q /GS1 gs /Im1 Do Q"),
+		contentStream("q /Im2 Do Q"),
+		contentStream("/Im3 Do"),
+		imageStream("FIRST_IMAGE"),
+		imageStream("SECOND_IMAGE"),
+		imageStream("THIRD_IMAGE"),
+	}, "1 0 R"))
+	require.Equal(t, parser.Success, e)
+
+	out, layout := writePageOrdered(t, d)
+
+	requireInPageSection(t, out, layout, "FIRST_IMAGE", 0)
+	requireInPageSection(t, out, layout, "SECOND_IMAGE", 1)
+	requireInPageSection(t, out, layout, "THIRD_IMAGE", 2)
+
+	requireCrossReferenceStream(t, out)
+	got, e := Open(out)
+	require.Equal(t, parser.Success, e)
+	for i, name := range []string{"Im1", "Im2"} {
+		resources := got.GetPageDict(i).GetDictFor("Resources")
+		require.NotNil(t, resources)
+		require.Equal(t, []string{name}, resources.GetDictFor("XObject").GetKeys())
+		// Categories other than fonts and XObjects are kept whole.
+		require.Equal(t, 2, resources.GetDictFor("ExtGState").GetDictFor("GS1").GetIntegerFor("LW"))
+	}
+	require.True(t, got.GetPageDict(2).GetObjectFor("Resources").IsInline())
+
+	// The rewrite reads the source document without changing it.
+	require.False(t, d.GetPageDict(0).KeyExist("Resources"))
+	require.Len(t, d.GetPageDict(0).GetDictFor("Parent").GetDictFor("Resources").GetDictFor("XObject").GetKeys(), 3)
+}
+
+// trimCasePDF builds a one-page document whose resource dictionary lists the
+// XObjects Target and Unused. The arguments add entries to the XObject
+// dictionary, the resource dictionary, and the page dictionary, and add
+// objects numbered from 7.
+func trimCasePDF(t *testing.T, content, xobjects, resources, page string, extra ...string) *Document {
+	t.Helper()
+
+	objs := []string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
+		fmt.Sprintf(
+			"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Target 5 0 R /Unused 6 0 R %s >> %s >> %s >>",
+			xobjects,
+			resources,
+			page,
+		),
+		contentStream(content),
+		imageStream("TARGET_IMAGE"),
+		imageStream("UNUSED_IMAGE"),
+	}
+	d, e := Open(buildPDF(append(objs, extra...), "1 0 R"))
+	require.Equal(t, parser.Success, e)
+
+	return d
+}
+
+func formStream(dict, content string) string {
+	return fmt.Sprintf("<< %s /Length %d >>\nstream\n%s\nendstream", dict, len(content), content)
+}
+
+func writtenXObjectNames(t *testing.T, d *Document) []string {
+	t.Helper()
+
+	out, _ := writePageOrdered(t, d)
+	got, e := Open(out)
+	require.Equal(t, parser.Success, e)
+
+	return got.GetPageDict(0).GetDictFor("Resources").GetDictFor("XObject").GetKeys()
+}
+
+// Content other than the page's own can resolve a name in the page's resource
+// dictionary. In every case here only such content draws Target, so Target
+// must stay listed while Unused is removed.
+func TestWritePageOrderedKeepsResourcesUsedByNestedContent(t *testing.T) {
+	const form = "/Type /XObject /Subtype /Form /BBox [0 0 10 10]"
+
+	cases := map[string]*Document{
+		"form without resources": trimCasePDF(t, "/Fm Do", "/Fm 7 0 R", "", "",
+			formStream(form, "/Target Do"),
+		),
+		"name missing from form resources": trimCasePDF(t, "/Fm Do", "/Fm 7 0 R", "", "",
+			formStream(form+" /Resources << /XObject << /Other 6 0 R >> >>", "/Other Do /Target Do"),
+		),
+		"form nested in a form with resources": trimCasePDF(t, "/Fm Do", "/Fm 7 0 R", "", "",
+			formStream(form+" /Resources << /XObject << /Inner 8 0 R >> >>", "/Inner Do"),
+			formStream(form, "/Target Do"),
+		),
+		// The innermost form is listed only by the outer form's dictionary, and
+		// the middle form, which draws it, has no dictionary.
+		"form found in an enclosing form's resources": trimCasePDF(t, "/Fm Do", "/Fm 7 0 R", "", "",
+			formStream(form+" /Resources << /XObject << /Middle 8 0 R /Innermost 9 0 R >> >>", "/Middle Do"),
+			formStream(form, "/Innermost Do"),
+			formStream(form, "/Target Do"),
+		),
+		// The name does not occur in the content as the dictionary spells it.
+		"name selected under an escape": trimCasePDF(t, "/T#61rget Do", "", "", ""),
+		"type 3 glyph": trimCasePDF(t, "BT /T3 9 Tf (a) Tj ET", "", "/Font << /T3 7 0 R >>", "",
+			"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] /CharProcs << /a 8 0 R >> /Encoding << /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1] >>",
+			formStream("", "/Target Do"),
+		),
+		"annotation appearance": trimCasePDF(t, "", "", "", "/Annots [7 0 R]",
+			"<< /Type /Annot /Subtype /Stamp /Rect [0 0 10 10] /AP << /N << /On 8 0 R >> >> /AS /On >>",
+			formStream(form, "/Target Do"),
+		),
+		"tiling pattern": trimCasePDF(t, "/Pattern cs /P1 scn", "", "/Pattern << /P1 7 0 R >>", "",
+			formStream("/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 1 1] /XStep 1 /YStep 1", "/Target Do"),
+		),
+		"soft mask group": trimCasePDF(t, "/GS1 gs", "", "/ExtGState << /GS1 << /SMask << /S /Alpha /G 7 0 R >> >> >>", "",
+			formStream(form, "/Target Do"),
+		),
+	}
+	for name, d := range cases {
+		t.Run(name, func(t *testing.T) {
+			names := writtenXObjectNames(t, d)
+			require.Contains(t, names, "Target")
+			require.NotContains(t, names, "Unused")
+		})
+	}
+}
+
+// A content stream that cannot be decoded says nothing about what the page
+// uses, so the page keeps every entry. The undecoded bytes here read as a use
+// of Target and must not be taken for one.
+func TestWritePageOrderedKeepsResourcesOfUndecodableContent(t *testing.T) {
+	d, e := Open(buildPDF([]string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
+		"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Target 5 0 R /Unused 6 0 R >> >> >>",
+		formStream("/Filter /FlateDecode", "/Target Do"),
+		imageStream("TARGET_IMAGE"),
+		imageStream("UNUSED_IMAGE"),
+	}, "1 0 R"))
+	require.Equal(t, parser.Success, e)
+
+	require.Equal(t, []string{"Target", "Unused"}, writtenXObjectNames(t, d))
 }
 
 func TestWritePageOrderedKeepsDocument(t *testing.T) {
@@ -141,8 +298,8 @@ func TestWritePageOrderedKeepsDocument(t *testing.T) {
 		require.Equal(t, source.GetPageDict(i).GetObjNum(), got.GetPageDict(i).GetObjNum())
 	}
 	firstPage := got.GetPageDict(0)
-	require.Equal(t, "FIRST_PAGE", streamText(t, firstPage.GetStreamFor("Contents")))
-	require.Equal(t, "SECOND_PAGE", streamText(t, got.GetPageDict(1).GetStreamFor("Contents")))
+	require.Equal(t, pageOrderFirstText, streamText(t, firstPage.GetStreamFor("Contents")))
+	require.Equal(t, pageOrderSecondText, streamText(t, got.GetPageDict(1).GetStreamFor("Contents")))
 	require.Equal(t, 300, firstPage.GetDictFor("Parent").GetArrayFor("MediaBox").GetIntegerAt(2))
 
 	link := firstPage.GetArrayFor("Annots").GetDictAt(0)
