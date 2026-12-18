@@ -19,6 +19,11 @@ defer opened.Close()
 doc := opened.(*parser.Document)
 ```
 
+`backend.OpenReader(ctx, reader)` opens the same document from an `io.Reader`,
+such as a Cloud Storage object reader. See
+[Open a PDF from a reader](integration.md#open-a-pdf-from-a-reader) for its
+reading contract.
+
 ## Copy and merge pages
 
 `doc.WritePages(ctx, writer, []int{2, 0, 2})` copies the third, first, and third
@@ -89,6 +94,8 @@ The fragment uses `fmt`, `net/http`, and
 
 `NewHandler` rewrites the document once and keeps the result in memory. The
 source document and the rewritten copy are both in memory during that call.
+`pdfhttp.NewHandlerFromReader(ctx, reader)` reads the PDF from an `io.Reader`
+with the empty password and then does the same.
 The handler holds only the rewritten copy, does not change after construction,
 and serves concurrent requests. It answers `GET` and `HEAD` in two forms:
 
@@ -151,7 +158,8 @@ Masks must match the image dimensions; mask resampling is not supported. Extract
 ## Password-protected documents
 
 `backend.OpenBytesWithPassword(ctx, input, password)` accepts a user or owner
-password. `OpenBytes` tries the empty password. Use `errors.Is` to distinguish
+password. `OpenBytes` tries the empty password. `OpenReaderWithPassword` and
+`OpenReader` do the same for an `io.Reader`. Use `errors.Is` to distinguish
 `parser.ErrPasswordRequired`, `parser.ErrWrongPassword`,
 `parser.ErrUnsupportedEncryption`, and `parser.ErrInvalidPDF`.
 

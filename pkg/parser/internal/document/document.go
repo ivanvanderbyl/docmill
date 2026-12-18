@@ -32,12 +32,18 @@ func Open(buf []byte) (*Document, parser.Error) {
 	return OpenWithPassword(buf, "")
 }
 
-// OpenWithPassword parses a document with its user or owner password.
+// OpenWithPassword parses a document with its user or owner password. It
+// copies buf, so the caller may reuse buf afterwards.
 func OpenWithPassword(buf []byte, password string) (*Document, parser.Error) {
+	return OpenOwnedWithPassword(append([]byte(nil), buf...), password)
+}
+
+// OpenOwnedWithPassword parses source without copying it. The document keeps
+// source, so the caller must not read or modify it afterwards.
+func OpenOwnedWithPassword(source []byte, password string) (*Document, parser.Error) {
 	p := parser.New()
 	p.SetPassword(password)
 	h := parser.NewHolder(p)
-	source := append([]byte(nil), buf...)
 	d := &Document{Holder: h, prs: p, source: source}
 	err := p.StartParse(source, d)
 	return d, err

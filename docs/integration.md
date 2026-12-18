@@ -15,6 +15,7 @@ Import paths use the module prefix `github.com/ivanvanderbyl/docmill/v2`.
 | --- | --- | --- |
 | Convert a PDF to Markdown | `parser.NewBackend`, then `pdf.ExtractMarkdown` | Extracts embedded text and reconstructs document structure; no OCR. |
 | Read page count, dimensions, or text | `pdf.Document` and `pdf.Page` | Common backend interfaces. |
+| Open a PDF from an `io.Reader`, such as a Cloud Storage object or an in-memory reader | `(*parser.Backend).OpenReader` or `OpenReaderWithPassword` | Reads the whole source into memory without a size limit; see [Open a PDF from a reader](#open-a-pdf-from-a-reader). |
 | Open an encrypted PDF | `(*parser.Backend).OpenBytesWithPassword` | Returns a `pdf.Document` backed by the native parser. |
 | Copy, reorder, or truncate pages | `(*parser.Document).WritePages` or `WritePageRange` | Creates a new PDF with page-level content. |
 | Merge PDFs | `parser.MergePDFs` or `WritePageSelections` | Copies pages; does not merge document-level form trees. |
@@ -132,6 +133,65 @@ each conversion.
 An empty Markdown result does not establish that the PDF is empty. Image-only
 pages have no embedded text to extract. Route documents requiring OCR to an
 OCR-capable component; Docmill does not perform OCR.
+
+## Open a PDF from a reader
+
+`OpenBytes` takes a byte slice. When the PDF comes from another source, such as
+a Cloud Storage object, a file, or an HTTP request body, pass its `io.Reader`
+to `OpenReader`. This fragment opens a Cloud Storage object:
+
+```go
+func openObject(ctx context.Context, client *storage.Client, bucket, name string) (*parser.Document, error) {
+	reader, err := client.Bucket(bucket).Object(name).NewReader(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("open object: %w", err)
+	}
+	defer reader.Close()
+
+	if reader.Attrs.Size > maxPDFBytes {
+		return nil, fmt.Errorf("object is %d bytes, above the %d byte limit", reader.Attrs.Size, maxPDFBytes)
+	}
+
+	opened, err := (&parser.Backend{}).OpenReader(ctx, reader)
+	if err != nil {
+		return nil, fmt.Errorf("open PDF: %w", err)
+	}
+
+	return opened.(*parser.Document), nil
+}
+```
+
+The fragment uses `context`, `fmt`, `cloud.google.com/go/storage`, and
+`github.com/ivanvanderbyl/docmill/v2/pkg/parser`. `maxPDFBytes` is a limit that
+your application chooses. Docmill does not depend on the Cloud Storage client.
+`OpenReader` accepts any `io.Reader`, so the same call opens a `*bytes.Reader`,
+an `*os.File`, or a request body:
+
+```go
+opened, err := backend.OpenReader(ctx, bytes.NewReader(data))
+```
+
+`OpenReader` has these properties:
+
+- It reads the source to the end and holds the whole PDF in memory. It does not
+  limit how much it reads. Bound an untrusted source before the call.
+- It does not close the reader. Close the reader in your code when the reader
+  needs closing.
+- It returns an error from the reader wrapped, so `errors.Is` and `errors.As`
+  identify it. It does not parse the bytes that it read before the error.
+- It stops when the context is cancelled, before its next read from the source.
+  It does not interrupt a read that has already started. Pass the same context
+  to the source when the source accepts one, as `NewReader` does in the
+  fragment.
+
+The size check in the fragment uses the size that Cloud Storage reports. For a
+source that reports no size, or a size that you do not trust, wrap the source
+with `http.MaxBytesReader(nil, source, maxPDFBytes)`. `OpenReader` then returns
+an error that matches `*http.MaxBytesError` when the source is larger.
+
+`OpenReaderWithPassword` opens a password-protected PDF from a reader.
+`OpenReader`, `OpenReaderWithPassword`, and `pdfhttp.NewHandlerFromReader` are
+not in module version v2.0.13 or earlier.
 
 ## Open a password-protected document
 
@@ -296,6 +356,27 @@ Before you serve a document this way, check these consequences:
   A file that already stores each page's objects together can need more bytes
   after the rewrite.
 
+When the PDF is not a local file, `pdfhttp.NewHandlerFromReader` reads it from
+an `io.Reader` and builds the handler in one call. This fragment serves a Cloud
+Storage object:
+
+```go
+func newObjectHandler(ctx context.Context, client *storage.Client, bucket, name string) (*pdfhttp.Handler, error) {
+	reader, err := client.Bucket(bucket).Object(name).NewReader(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("open object: %w", err)
+	}
+	defer reader.Close()
+
+	return pdfhttp.NewHandlerFromReader(ctx, reader)
+}
+```
+
+`NewHandlerFromReader` reads under the same contract as `OpenReader`, so apply
+the size limit described in [Open a PDF from a reader](#open-a-pdf-from-a-reader).
+It tries the empty password. For a PDF that needs a password, call
+`OpenReaderWithPassword` and pass the document to `NewHandler`.
+
 See [page ranges over HTTP](pdf-operations.md#serve-page-ranges-over-http) for
 the file layout, the response contract, and the measured results.
 
@@ -305,8 +386,9 @@ the file layout, the response contract, and the measured results.
   export. Cancellation is checked at operation boundaries and during some
   traversal loops; it is not a hard CPU or memory limit.
 - Apply input-size and concurrent-job limits before loading untrusted files.
-  The public APIs accept whole byte slices, and image extraction can allocate
-  decoded pixels in addition to the source PDF.
+  The public APIs hold the whole PDF in memory, whether you supply a byte slice
+  or a reader, and `OpenReader` does not limit how much it reads. Image
+  extraction can allocate decoded pixels in addition to the source PDF.
 - Read-only text, image, attachment, form-value, and active-content operations
   can share a native document. Full, page-ordered, and selected-page exports
   are covered by the same concurrent-read regression tests.

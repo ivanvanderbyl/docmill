@@ -15,6 +15,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -72,6 +73,22 @@ func NewHandler(ctx context.Context, doc *parser.Document) (*Handler, error) {
 		layout: layout,
 		etag:   hex.EncodeToString(sum[:16]),
 	}, nil
+}
+
+// NewHandlerFromReader reads a PDF from r, such as an object storage reader or
+// a bytes.Reader, and returns a handler for it. It reads r to the end under
+// the contract of parser.Backend.OpenReaderWithPassword: the read is not
+// limited, r is not closed, and an error from r is returned wrapped. To serve
+// a password-protected PDF, open it with that method and pass the document to
+// NewHandler.
+func NewHandlerFromReader(ctx context.Context, r io.Reader) (*Handler, error) {
+	opened, err := (&parser.Backend{}).OpenReader(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	defer opened.Close()
+
+	return NewHandler(ctx, opened.(*parser.Document))
 }
 
 // PageCount returns the number of pages in the served document.
