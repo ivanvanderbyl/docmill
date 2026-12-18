@@ -162,9 +162,10 @@ func (d *Document) pageSections(ctx context.Context, objs map[uint32]objects.Obj
 
 // pageOwners assigns every indirect object to the single page that reaches it,
 // to ownerShared when several pages reach it, or to ownerDocument when no page
-// does. Reachability follows references from a page dictionary and stops at
-// the page tree and catalog, as page copying does. The result depends only on
-// reachability, not on traversal order.
+// does. Reachability follows references from a page dictionary and from the
+// attributes the page inherits from its nearest ancestor that declares them.
+// It stops at the page tree and catalog, as page copying does. The result
+// depends only on reachability, not on traversal order.
 type pageOwners struct {
 	objs  map[uint32]objects.Object
 	owner []int32
@@ -242,8 +243,9 @@ func (o *pageOwners) pageDictNumbers(pages []*objects.Dictionary) []uint32 {
 	return objNums
 }
 
-// claimPage assigns everything the page dictionary references to the page.
-// The dictionary itself stays with the page tree.
+// claimPage assigns everything the page uses to the page: what its dictionary
+// references, and what the attributes it inherits from the page tree
+// reference. The dictionary itself stays with the page tree.
 func (o *pageOwners) claimPage(page *objects.Dictionary, index int32) {
 	if page == nil {
 		return
@@ -254,6 +256,12 @@ func (o *pageOwners) claimPage(page *objects.Dictionary, index int32) {
 			continue
 		}
 		o.pushReferences(page.GetObjectFor(key), index, 1)
+	}
+	for _, key := range inheritablePageKeys {
+		if page.KeyExist(key) {
+			continue
+		}
+		o.pushReferences(inheritedPageValue(page, key), index, 1)
 	}
 	o.drain()
 }

@@ -100,7 +100,7 @@ func (c *pageCopier) copyPage(dest, src *objects.Dictionary) error {
 		}
 		dest.SetFor(key, v)
 	}
-	for _, key := range []string{"MediaBox", "Resources", "CropBox", "Rotate"} {
+	for _, key := range inheritablePageKeys {
 		if dest.KeyExist(key) {
 			continue
 		}
@@ -128,6 +128,10 @@ func (c *pageCopier) copyPage(dest, src *objects.Dictionary) error {
 	}
 	return nil
 }
+
+// inheritablePageKeys lists the page attributes that a page takes from its
+// nearest ancestor in the page tree when its own dictionary omits them.
+var inheritablePageKeys = []string{"MediaBox", "Resources", "CropBox", "Rotate"}
 
 func inheritedPageValue(page *objects.Dictionary, key string) objects.Object {
 	seen := make(map[*objects.Dictionary]bool)
