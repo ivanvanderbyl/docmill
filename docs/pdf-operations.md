@@ -72,18 +72,41 @@ values that it inherits from its nearest ancestor in the page tree. An
 inherited object is stored in the page's section when one page inherits it, and
 with the shared objects when several pages do.
 
-The writer does not read content streams, so it treats a page as using every
-object that its resource dictionary lists. When one resource dictionary serves
-many pages, all of its objects are shared objects. A viewer that loads
-everything a page's resource dictionary lists, as PDF.js does, then downloads
-all of those objects to show any of those pages, wherever the file stores them.
+A resource dictionary that serves many pages lists the fonts and XObjects of
+all of them. A viewer that loads everything a page's resource dictionary lists,
+as PDF.js does, would download all of those objects to show any one of those
+pages. To prevent that, the writer reads each page's content to find the fonts
+and XObjects that the page uses. When the page's resource dictionary lists a
+font or an XObject that the page does not use, the writer gives the page its own
+resource dictionary without that entry. A font or an image that only one page
+uses is then stored in that page's section, even when the source lists it in a
+dictionary that many pages share or inherit.
+
+The writer applies these rules:
+
+- It removes entries only from the `Font` and `XObject` categories. It copies
+  the other categories, such as `ExtGState`, `ColorSpace`, `Pattern`, and
+  `Shading`, without change.
+- A page uses a font or an XObject when the page's content selects it by name.
+  A page also uses it when content nested in the page can select it from the
+  page's resource dictionary. Nested content is a form XObject, an annotation
+  appearance, a Type 3 font glyph, a tiling pattern, or a soft mask.
+- When the writer cannot establish what a page uses, the page keeps its
+  resource dictionary. One cause is a content stream that does not decode.
+- A page can keep an entry that it does not use. The writer removes an entry
+  only when it finds no use of it.
+
+The writer does not modify the open document. A new resource dictionary exists
+only in the output.
 
 `layout.PageOffsets` has one entry per page and a final entry that ends the last
 page section. `layout.ByteRange(start, end)` returns the offset and length of
 the sections for the zero-based half-open page interval `[start, end)`.
 
 Unlike `WritePages`, the output keeps every page and every catalog-level
-structure, and each object keeps its object number. The writer packs non-stream
+structure, and each object of the source keeps its object number. A resource
+dictionary that the writer creates for a page is a new object, numbered after
+the last object of the source. The writer packs non-stream
 objects into compressed object streams and writes a cross-reference stream, so
 the output declares PDF 1.5 or later. Like `WritePDF`, the output is
 unencrypted and does not preserve digital signatures. `WritePageOrdered` writes
@@ -134,8 +157,12 @@ Whether a page-ordered file reduces transfer depends on the source file. In the
 [page-ordered output validation](benchmarks/2026-12-17-page-ordered-output.md),
 PDF.js downloaded about one third as many bytes to show a page of a file that
 groups objects by kind. It downloaded about one third more for one
-5,364-page file that already stored each page's objects together. Measure
-your own documents before you adopt page-ordered output for them.
+5,364-page file that already stored each page's objects together. In the
+[shared resource dictionary validation](benchmarks/2026-12-18-page-ordered-shared-resources.md),
+PDF.js downloaded the whole 1,793 KB of a 15-page file whose pages inherit one
+resource dictionary before the writer gave pages their own dictionaries, and
+355 KB after. Measure your own documents before you adopt page-ordered output
+for them.
 
 ## Extract images
 

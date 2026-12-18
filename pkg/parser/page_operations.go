@@ -116,6 +116,14 @@ func (l PageOrderedLayout) ByteRange(start, end int) (offset, length int64, err 
 // A page uses the objects its dictionary references and the objects referenced
 // by the attributes it inherits from the page tree, such as Resources.
 //
+// When a page's resource dictionary lists a font or an XObject that the page's
+// content does not use, the output gives that page its own resource dictionary
+// without that entry, as a new object numbered after the last object of the
+// source. A resource dictionary that many pages share therefore does not make
+// every font and image a shared object. A page keeps its resource dictionary
+// when its use cannot be established, for example when a content stream does
+// not decode. The open document is not modified.
+//
 // Unlike WritePages, the output keeps every page and the catalog-level
 // structures, with the same object numbers as WritePDF. Objects used by more
 // than one page, such as fonts, are stored once after the page sections and

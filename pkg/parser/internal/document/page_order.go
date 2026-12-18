@@ -32,8 +32,10 @@ const (
 
 // WritePageOrdered serialises the whole document with the objects that only
 // one page uses stored contiguously, so a reader that fetches byte ranges gets
-// them in one range per page. Object numbers and contents match WritePDF; only
-// their place in the file differs. The file is laid out as:
+// them in one range per page. Object numbers and contents match WritePDF,
+// except that a page whose resource dictionary lists fonts or XObjects it does
+// not use is written with its own trimmed dictionary; see trimPageResources.
+// The file is laid out as:
 //
 //	header
 //	one section per page: objects that only this page uses
@@ -69,7 +71,16 @@ func (d *Document) WritePageOrdered(ctx context.Context, w io.Writer) (PageOrder
 		return PageOrderedLayout{}, fmt.Errorf("write page-ordered PDF: no indirect objects")
 	}
 
-	sections, err := d.pageSections(ctx, objs, lastObjNum)
+	pages := make([]*objects.Dictionary, d.GetPageCount())
+	for i := range pages {
+		pages[i] = d.GetPageDict(i)
+	}
+	pages, lastObjNum, err := trimPageResources(ctx, objs, lastObjNum, pages)
+	if err != nil {
+		return PageOrderedLayout{}, err
+	}
+
+	sections, err := sectionsForPages(ctx, objs, lastObjNum, pages)
 	if err != nil {
 		return PageOrderedLayout{}, err
 	}
@@ -119,12 +130,14 @@ type pageSections struct {
 	structure []uint32
 }
 
-func (d *Document) pageSections(ctx context.Context, objs map[uint32]objects.Object, lastObjNum uint32) (pageSections, error) {
-	pages := make([]*objects.Dictionary, d.GetPageCount())
-	for i := range pages {
-		pages[i] = d.GetPageDict(i)
-	}
-
+// sectionsForPages groups the objects in objs by the pages that use them.
+// pages holds the page dictionaries as they are stored in objs.
+func sectionsForPages(
+	ctx context.Context,
+	objs map[uint32]objects.Object,
+	lastObjNum uint32,
+	pages []*objects.Dictionary,
+) (pageSections, error) {
 	owners := newPageOwners(objs, lastObjNum, pages)
 	for i, page := range pages {
 		if err := ctx.Err(); err != nil {

@@ -91,6 +91,8 @@ func (s *Stream) cloneNonCyclic(direct bool, visited map[Object]bool) Object {
 type StreamAcc struct {
 	stream *Stream
 	data   []byte
+	// undecoded is set when the stream has filters and data is its raw body.
+	undecoded bool
 }
 
 // NewStreamAcc returns an accessor over stream (which may be nil).
@@ -127,19 +129,31 @@ func (a *StreamAcc) processFilteredData(estimatedSize uint32) {
 	srcSpan := a.stream.rawData()
 	decoders, ok := getDecoderArray(a.stream.Dict())
 	if !ok || len(decoders) == 0 {
-		a.data = srcSpan // no usable decoder -> serve raw
+		a.serveRaw(srcSpan) // no usable decoder
 		return
 	}
 	result, ok := pdfDataDecode(srcSpan, estimatedSize, decoders)
 	if !ok {
-		a.data = srcSpan // decode failed -> serve raw
+		a.serveRaw(srcSpan) // decode failed
 		return
 	}
 	if len(result.data) == 0 {
-		a.data = srcSpan // terminal image filter (or empty output) -> serve raw
+		a.serveRaw(srcSpan) // terminal image filter (or empty output)
 		return
 	}
 	a.data = result.data
+}
+
+func (a *StreamAcc) serveRaw(raw []byte) {
+	a.data = raw
+	a.undecoded = true
+}
+
+// Undecoded reports whether LoadAllDataFiltered served the raw body of a
+// stream that has filters, because the filters could not be applied or
+// produced no bytes. GetSpan then returns encoded data.
+func (a *StreamAcc) Undecoded() bool {
+	return a.undecoded
 }
 
 // GetSpan returns the materialised bytes (empty if not loaded).

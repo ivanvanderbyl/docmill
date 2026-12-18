@@ -38,7 +38,8 @@ Each guide in this index covers one part of that scope.
 - [Native PDF operation validation](benchmarks/2026-11-09-native-pdf-operations.md),
   [signature operation validation](benchmarks/2026-11-09-signature-operations.md),
   [cryptographic signing validation](benchmarks/2026-11-09-pdf-signing.md),
-  and [page-ordered output validation](benchmarks/2026-12-17-page-ordered-output.md):
+  [page-ordered output validation](benchmarks/2026-12-17-page-ordered-output.md),
+  and [shared resource dictionary validation](benchmarks/2026-12-18-page-ordered-shared-resources.md):
   dated evidence with its scope and limits.
 - [Historical incident regressions](pdf-incident-regressions.md): public
   regression cases and what they establish.
