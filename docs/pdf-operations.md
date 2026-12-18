@@ -66,6 +66,18 @@ The output has these parts, in file order:
 4. The page dictionaries, the page tree, the catalog, and the cross-reference
    stream.
 
+A page uses the objects that its dictionary references. It also uses the
+objects referenced by the `Resources`, `MediaBox`, `CropBox`, and `Rotate`
+values that it inherits from its nearest ancestor in the page tree. An
+inherited object is stored in the page's section when one page inherits it, and
+with the shared objects when several pages do.
+
+The writer does not read content streams, so it treats a page as using every
+object that its resource dictionary lists. When one resource dictionary serves
+many pages, all of its objects are shared objects. A viewer that loads
+everything a page's resource dictionary lists, as PDF.js does, then downloads
+all of those objects to show any of those pages, wherever the file stores them.
+
 `layout.PageOffsets` has one entry per page and a final entry that ends the last
 page section. `layout.ByteRange(start, end)` returns the offset and length of
 the sections for the zero-based half-open page interval `[start, end)`.

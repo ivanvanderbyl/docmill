@@ -81,6 +81,50 @@ func TestWritePageOrderedPlacesObjectsByPage(t *testing.T) {
 	require.GreaterOrEqual(t, int64(shared), layout.PageOffsets[2])
 }
 
+// imageStream returns an image XObject whose data is marker, so a test can
+// find where the object was written.
+func imageStream(marker string) string {
+	return fmt.Sprintf(
+		"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length %d >>\nstream\n%s\nendstream",
+		len(marker),
+		marker,
+	)
+}
+
+func requireInPageSection(t *testing.T, out []byte, layout PageOrderedLayout, marker string, page int) {
+	t.Helper()
+
+	at := int64(bytes.Index(out, []byte(marker)))
+	require.GreaterOrEqual(t, at, layout.PageOffsets[page], marker)
+	require.Less(t, at, layout.PageOffsets[page+1], marker)
+}
+
+// A page uses the resources of its nearest ancestor that declares them, so
+// those objects belong to the pages that inherit them. Here each page reaches
+// a different image: the first inherits from the intermediate node, the
+// second declares its own, and the third inherits from the root node.
+func TestWritePageOrderedPlacesInheritedResources(t *testing.T) {
+	d, e := Open(buildPDF([]string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 3 /MediaBox [0 0 300 400] /Resources << /XObject << /Im1 7 0 R >> >> >>",
+		"<< /Type /Pages /Parent 2 0 R /Kids [4 0 R 5 0 R] /Count 2 /Resources << /XObject << /Im1 8 0 R >> >> >>",
+		"<< /Type /Page /Parent 3 0 R >>",
+		"<< /Type /Page /Parent 3 0 R /Resources << /XObject << /Im1 9 0 R >> >> >>",
+		"<< /Type /Page /Parent 2 0 R >>",
+		imageStream("ROOT_NODE_IMAGE"),
+		imageStream("INTERMEDIATE_NODE_IMAGE"),
+		imageStream("OWN_IMAGE"),
+	}, "1 0 R"))
+	require.Equal(t, parser.Success, e)
+
+	out, layout := writePageOrdered(t, d)
+
+	require.Len(t, layout.PageOffsets, 4)
+	requireInPageSection(t, out, layout, "INTERMEDIATE_NODE_IMAGE", 0)
+	requireInPageSection(t, out, layout, "OWN_IMAGE", 1)
+	requireInPageSection(t, out, layout, "ROOT_NODE_IMAGE", 2)
+}
+
 func TestWritePageOrderedKeepsDocument(t *testing.T) {
 	source := pageOrderPDF(t)
 	out, _ := writePageOrdered(t, source)

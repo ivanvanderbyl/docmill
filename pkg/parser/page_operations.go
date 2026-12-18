@@ -113,6 +113,9 @@ func (l PageOrderedLayout) ByteRange(start, end int) (offset, length int64, err 
 // A reader that loads the file with HTTP range requests can then fetch those
 // objects for any page interval as one byte range.
 //
+// A page uses the objects its dictionary references and the objects referenced
+// by the attributes it inherits from the page tree, such as Resources.
+//
 // Unlike WritePages, the output keeps every page and the catalog-level
 // structures, with the same object numbers as WritePDF. Objects used by more
 // than one page, such as fonts, are stored once after the page sections and
