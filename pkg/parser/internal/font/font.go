@@ -259,26 +259,35 @@ func (f *Font) GetCharWidthF(charCode uint32) float32 {
 	}
 }
 
-// simpleCharWidth ports CPDF_SimpleFont::GetCharWidthF (without the face-backed
-// LoadCharMetrics gap-filling, which needs a glyph program).
+// simpleCharWidth ports CPDF_SimpleFont::GetCharWidthF. Where PDFium measures
+// the font face for a font without a Widths array, this port uses the embedded
+// font program or the published metrics of the standard 14 fonts.
 func (f *Font) simpleCharWidth(charcode uint32) int {
 	if charcode > 0xff {
 		charcode = 0
 	}
 	if f.charWidth[charcode] == 0xffff {
-		if f.useFontWidth {
-			if width, ok := f.glyphAdvanceWidth(charcode); ok && width > 0 {
-				if width > 0xfffe {
-					width = 0xfffe
-				}
-				f.charWidth[charcode] = uint16(width)
-				return width
-			}
-		}
-		// No /Widths entry and no embedded metric fallback -> 0.
-		f.charWidth[charcode] = 0
+		f.charWidth[charcode] = uint16(f.unlistedCharWidth(charcode))
 	}
 	return int(f.charWidth[charcode])
+}
+
+// unlistedCharWidth returns the advance width of a char code that the font
+// dictionary gives no width for, or 0 when no source knows the glyph. A font
+// with a Widths array never gets a width from another source.
+func (f *Font) unlistedCharWidth(charcode uint32) int {
+	if !f.useFontWidth {
+		return 0
+	}
+	if width, ok := f.glyphAdvanceWidth(charcode); ok && width > 0 {
+		return min(width, 0xfffe)
+	}
+	if !f.hasBase14 {
+		return 0
+	}
+	width, _ := standardFontWidth(f.base14, f.glyphNames[charcode])
+
+	return width
 }
 
 // cidCharWidth ports CPDF_CIDFont::GetCharWidthF.
