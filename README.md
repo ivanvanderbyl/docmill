@@ -334,7 +334,9 @@ go test ./... -count=1
 docmill stands on two open projects: the
 [Docling](https://github.com/docling-project/docling) document-conversion core
 (MIT) and Google's [PDFium](https://pdfium.googlesource.com/pdfium/) (BSD),
-whose parsing behaviour informs the native engine.
+whose parsing behaviour informs the native engine. The glyph widths of the 14
+standard PDF fonts come from Adobe's Core 14 AFM files, under the notice kept in
+[standardwidths_data.go](pkg/parser/internal/font/standardwidths_data.go).
 
 ## License
 
