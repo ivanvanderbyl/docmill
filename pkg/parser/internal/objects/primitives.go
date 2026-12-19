@@ -97,18 +97,62 @@ func (n *Number) SourceLexeme() string {
 	return n.GetString()
 }
 
+// Spelling returns the number as a writer emits it. A parsed number keeps the
+// spelling of its source token, because the value model holds reals at single
+// precision and integers in 32 bits, and a reader with a wider model would
+// otherwise read a different number from the output. A token that is not a
+// well-formed PDF number is written as its parsed value.
+func (n *Number) Spelling() string {
+	if isPDFNumber(n.sourceLexeme) {
+		return n.sourceLexeme
+	}
+
+	return n.GetString()
+}
+
+// isPDFNumber reports whether s is an optional sign followed by digits with
+// at most one decimal point and at least one digit.
+func isPDFNumber(s string) bool {
+	if s != "" && (s[0] == '+' || s[0] == '-') {
+		s = s[1:]
+	}
+
+	digits := 0
+	points := 0
+	for i := range len(s) {
+		switch c := s[i]; {
+		case c >= '0' && c <= '9':
+			digits++
+		case c == '.':
+			points++
+		default:
+			return false
+		}
+	}
+
+	return digits > 0 && points <= 1
+}
+
 func (n *Number) Type() ObjectType   { return TypeNumber }
 func (n *Number) IsInteger() bool    { return n.value.IsInteger() }
 func (n *Number) GetNumber() float32 { return n.value.GetFloat() }
 func (n *Number) GetInteger() int    { return int(n.value.GetSigned()) }
 
 // Clone of an integer number routes through GetSigned (so a large UNSIGNED
-// value clones to its signed bit pattern, matching PDFium).
+// value clones to its signed bit pattern, matching PDFium). The clone keeps
+// the source spelling, so a copied object is written as its source was.
 func (n *Number) Clone() Object {
 	if n.value.IsInteger() {
-		return &Number{value: crt.NumberFromInt(n.value.GetSigned())}
+		return &Number{
+			value:        crt.NumberFromInt(n.value.GetSigned()),
+			sourceLexeme: n.sourceLexeme,
+		}
 	}
-	return &Number{value: crt.NumberFromFloat(n.value.GetFloat())}
+
+	return &Number{
+		value:        crt.NumberFromFloat(n.value.GetFloat()),
+		sourceLexeme: n.sourceLexeme,
+	}
 }
 func (n *Number) cloneNonCyclic(direct bool, visited map[Object]bool) Object {
 	return n.Clone()
