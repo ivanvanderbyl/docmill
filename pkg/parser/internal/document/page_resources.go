@@ -28,6 +28,13 @@ var trimmedCategories = [...]string{fontCategory, xobjectCategory}
 // by several pages lists what all of them use, which makes every listed
 // object look shared and leaves nothing to store with one page.
 //
+// A page's own dictionary also costs a reader bytes: the dictionary itself,
+// and a share of the page dictionaries and cross-reference data that grow with
+// each new object; see trimmingOpenCost. A page gets a dictionary only when
+// the entries it would stop listing reach more stream bytes than that, so a
+// document whose unused entries are, for example, fonts without font programs
+// is written with the dictionaries it has.
+//
 // The document's objects are not modified. In objs, a trimmed page is replaced
 // by a copy of its dictionary whose Resources entry refers to a new object.
 // The function returns the page dictionaries to write, in page order, and the
@@ -46,6 +53,9 @@ func trimPageResources(
 		lastObjNum: lastObjNum,
 		scans:      map[*objects.Stream]contentScan{},
 		written:    map[uint32]*objects.Dictionary{},
+		openCost:   trimmingOpenCost(len(pages)),
+		reach:      newStreamReach(objs, lastObjNum),
+		listed:     map[*objects.Dictionary]*listedStreams{},
 	}
 
 	out := make([]*objects.Dictionary, len(pages))
@@ -68,6 +78,13 @@ type pageResourceTrimmer struct {
 	// written maps a page's object number to the dictionary to write for it,
 	// so a page listed twice in the page tree is trimmed once.
 	written map[uint32]*objects.Dictionary
+	// openCost is what a page's own dictionary adds to the bytes a reader
+	// fetches to open the file.
+	openCost int64
+	reach    *streamReach
+	// listed caches the streams that each resource dictionary's fonts and
+	// XObjects reach, because many pages can use one dictionary.
+	listed map[*objects.Dictionary]*listedStreams
 }
 
 type contentScan struct {
@@ -101,13 +118,21 @@ func (t *pageResourceTrimmer) pageToWrite(page *objects.Dictionary) *objects.Dic
 
 // trimmedResources returns a copy of the page's resource dictionary without
 // the fonts and XObjects the page does not use. It returns nil when there is
-// nothing to remove or the page's use cannot be established.
+// nothing to remove, when removing it spares too little, or when the page's
+// use cannot be established.
 func (t *pageResourceTrimmer) trimmedResources(page *objects.Dictionary) *objects.Dictionary {
 	resources := objects.ToDictionary(objects.Direct(inheritedPageValue(page, "Resources")))
 	if resources == nil {
 		return nil
 	}
 	if resources.GetDictFor(fontCategory) == nil && resources.GetDictFor(xobjectCategory) == nil {
+		return nil
+	}
+
+	// No page can be spared more than everything the entries reach, so this
+	// also saves reading the content of a document that has little to spare.
+	streams := t.listedStreams(resources)
+	if streams.total <= t.openCost {
 		return nil
 	}
 
@@ -135,8 +160,26 @@ func (t *pageResourceTrimmer) trimmedResources(page *objects.Dictionary) *object
 	if use.failed {
 		return nil
 	}
+	trimmed := use.trimmed()
+	if trimmed == nil {
+		return nil
+	}
+	if streams.spared(use.used, t.reach) <= streams.trimmedSize(trimmed)+t.openCost {
+		return nil
+	}
 
-	return use.trimmed()
+	return trimmed
+}
+
+func (t *pageResourceTrimmer) listedStreams(resources *objects.Dictionary) *listedStreams {
+	if cached, ok := t.listed[resources]; ok {
+		return cached
+	}
+
+	streams := t.reach.listed(resources)
+	t.listed[resources] = streams
+
+	return streams
 }
 
 func (t *pageResourceTrimmer) scan(stream *objects.Stream) contentScan {
