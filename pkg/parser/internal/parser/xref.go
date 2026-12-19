@@ -566,6 +566,31 @@ func (p *Parser) parseIndirectObjectAt(pos int64, objnum uint32) objects.Object 
 	return result
 }
 
+// resolveStreamLength returns the integer held by indirect object objnum, for
+// a stream whose Length entry refers to it.
+//
+// The syntax parser calls it while it parses that stream, so the caller
+// already has exclusive use of the parser. The lookup must not go through the
+// holder, whose lock that caller can hold. Resolution does not nest, which
+// bounds the recursion for a chain of streams whose lengths refer to each
+// other: the inner stream is read up to its endstream keyword.
+func (p *Parser) resolveStreamLength(objnum uint32) (int, bool) {
+	if p.resolvingStreamLength {
+		return 0, false
+	}
+	p.resolvingStreamLength = true
+	defer func() {
+		p.resolvingStreamLength = false
+	}()
+
+	length := objects.ToNumber(p.ParseIndirectObject(objnum))
+	if length == nil {
+		return 0, false
+	}
+
+	return length.GetInteger(), true
+}
+
 func (p *Parser) getObjectStream(objectNumber uint32) *ObjectStream {
 	if _, in := p.parsingObjNums[objectNumber]; in {
 		return nil

@@ -44,6 +44,9 @@ type Parser struct {
 	linearized       *LinearizedHeader
 	objectStreamMap  map[uint32]*ObjectStream
 	parsingObjNums   map[uint32]struct{}
+	// resolvingStreamLength is set while resolveStreamLength runs, so that
+	// resolution does not nest.
+	resolvingStreamLength bool
 }
 
 // New returns an empty parser.
@@ -167,6 +170,7 @@ func (p *Parser) initSyntaxParser(buf []byte) bool {
 		return false
 	}
 	p.syntax = syntax.NewWithOffset(buf, off)
+	p.syntax.SetIndirectLengthResolver(p.resolveStreamLength)
 	return p.parseFileVersion()
 }
 

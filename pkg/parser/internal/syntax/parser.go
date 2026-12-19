@@ -35,6 +35,21 @@ type SyntaxParser struct {
 	wordIsNu bool // last token was numeric-class only
 
 	recursionDepth int
+
+	resolveLength IndirectLengthResolver
+}
+
+// IndirectLengthResolver returns the integer held by the indirect object that
+// a stream's Length entry refers to. ok is false when the object is not
+// available or is not a number.
+type IndirectLengthResolver func(objNum uint32) (length int, ok bool)
+
+// SetIndirectLengthResolver sets how readStream resolves a Length entry that
+// is an indirect reference. Without a resolver, such a stream is read up to
+// its endstream keyword. The resolver can parse other objects with this
+// parser; the cursor is restored after it returns.
+func (p *SyntaxParser) SetIndirectLengthResolver(resolve IndirectLengthResolver) {
+	p.resolveLength = resolve
 }
 
 // New returns a parser over buf with a zero header offset.
@@ -513,55 +528,71 @@ func (p *SyntaxParser) parseDictionary(holder objects.IndirectObjectHolder, pt p
 
 // readStream extracts a stream body following the 'stream' keyword.
 func (p *SyntaxParser) readStream(dict *objects.Dictionary) objects.Object {
-	length := -1
-	if num := dict.GetNumberFor("Length"); num != nil {
-		length = num.GetInteger()
-	}
+	length := p.declaredStreamLength(dict)
 
 	p.toNextLine()
 	streamStartPos := p.pos
 
-	if length > 0 {
-		end := streamStartPos + length
-		if end < 0 || p.headerOffset+end > len(p.buf) {
-			length = -1
-		}
-	}
-
-	if length >= 0 {
-		// Advance past the declared data and verify 'endstream' follows.
-		p.SetPos(streamStartPos + length)
-		p.pos += p.readEOLMarkers(p.pos)
-		p.getNextWordInternal()
-		if !p.wordMatches("endstream") {
-			length = -1
-			p.SetPos(streamStartPos)
-		}
-	}
-
-	if length < 0 {
+	if !p.declaredLengthReachesEndstream(streamStartPos, length) {
 		streamEndPos := p.findStreamEndPos()
-		if streamEndPos < 0 {
+		if streamEndPos < streamStartPos {
 			return nil
 		}
 		length = streamEndPos - streamStartPos
-		if length < 0 {
-			return nil
-		}
-		p.SetPos(streamStartPos + length)
+		p.SetPos(streamEndPos)
 	}
 
-	var data []byte
+	stream := objects.NewStreamFromData(p.streamData(streamStartPos, length), dict)
+	p.leaveTrailingEndobj()
+
+	return stream
+}
+
+// declaredLengthReachesEndstream reports whether length bytes of stream data
+// that start at start are followed by the endstream keyword. When they are,
+// the cursor is left just past the keyword. Otherwise the cursor is at start,
+// where the caller left it.
+func (p *SyntaxParser) declaredLengthReachesEndstream(start, length int) bool {
+	if length < 0 {
+		return false
+	}
 	if length > 0 {
-		physStart := p.headerOffset + streamStartPos
-		physEnd := physStart + length
-		if physStart >= 0 && physEnd <= len(p.buf) && physStart <= physEnd {
-			data = append([]byte(nil), p.buf[physStart:physEnd]...)
+		end := start + length
+		if end < 0 || p.headerOffset+end > len(p.buf) {
+			return false
 		}
 	}
-	stream := objects.NewStreamFromData(data, dict)
 
-	// Skip a trailing 'endobj' if present, leaving it for the caller otherwise.
+	p.SetPos(start + length)
+	p.pos += p.readEOLMarkers(p.pos)
+	p.getNextWordInternal()
+	if p.wordMatches("endstream") {
+		return true
+	}
+	p.SetPos(start)
+
+	return false
+}
+
+// streamData returns a copy of length bytes of stream data that start at the
+// document position start, or nil when the range is empty or outside the file.
+func (p *SyntaxParser) streamData(start, length int) []byte {
+	if length <= 0 {
+		return nil
+	}
+
+	physStart := p.headerOffset + start
+	physEnd := physStart + length
+	if physStart < 0 || physEnd > len(p.buf) || physStart > physEnd {
+		return nil
+	}
+
+	return append([]byte(nil), p.buf[physStart:physEnd]...)
+}
+
+// leaveTrailingEndobj skips a trailing 'endobj' if present, leaving it for the
+// caller otherwise.
+func (p *SyntaxParser) leaveTrailingEndobj() {
 	endStreamOffset := p.pos
 	p.getNextWordInternal()
 	// Allow whitespace after endstream and before a newline.
@@ -579,7 +610,34 @@ func (p *SyntaxParser) readStream(dict *objects.Dictionary) objects.Object {
 	if p.wordSize == 6 && numMarkers != 0 && string(p.wordBuf[:6]) == "endobj" {
 		p.SetPos(endStreamOffset)
 	}
-	return stream
+}
+
+// declaredStreamLength returns the stream's Length entry, or -1 when it is
+// absent or cannot be resolved. The caller checks that endstream follows the
+// declared bytes, so a wrong value falls back to a search for the keyword.
+//
+// An indirect Length must be resolved here. The search cannot tell a stream
+// whose data ends in a carriage return from one that ends with a CRLF line
+// ending before endstream, and it stops at an endstream keyword inside the
+// data.
+func (p *SyntaxParser) declaredStreamLength(dict *objects.Dictionary) int {
+	switch length := dict.GetObjectFor("Length").(type) {
+	case *objects.Number:
+		return length.GetInteger()
+	case *objects.Reference:
+		if p.resolveLength == nil {
+			return -1
+		}
+
+		saved := p.pos
+		resolved, ok := p.resolveLength(length.GetRefObjNum())
+		p.pos = saved
+		if ok {
+			return resolved
+		}
+	}
+
+	return -1
 }
 
 func (p *SyntaxParser) wordMatches(s string) bool {
