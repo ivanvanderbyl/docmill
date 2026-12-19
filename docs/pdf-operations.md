@@ -77,10 +77,21 @@ all of them. A viewer that loads everything a page's resource dictionary lists,
 as PDF.js does, would download all of those objects to show any one of those
 pages. To prevent that, the writer reads each page's content to find the fonts
 and XObjects that the page uses. When the page's resource dictionary lists a
-font or an XObject that the page does not use, the writer gives the page its own
-resource dictionary without that entry. A font or an image that only one page
-uses is then stored in that page's section, even when the source lists it in a
-dictionary that many pages share or inherit.
+font or an XObject that the page does not use, the writer can give the page its
+own resource dictionary without that entry. A font or an image that only one
+page uses is then stored in that page's section, even when the source lists it
+in a dictionary that many pages share or inherit.
+
+A page's own resource dictionary also adds bytes to the output. The dictionary
+is stored in the page's section. Each new dictionary also adds a few bytes to
+the page dictionaries and the cross-reference stream, which a viewer downloads
+before it shows any page. The writer therefore gives a page its own resource
+dictionary only when the removed entries reach more bytes of stream data than
+the dictionary adds. Stream data is, for example, an embedded font program or
+the data of an image. The writer does not count stream data that the page
+still reaches through an entry that it keeps. A document whose unused entries
+are fonts without embedded font programs keeps the resource dictionaries of
+its source.
 
 The writer applies these rules:
 
@@ -94,7 +105,8 @@ The writer applies these rules:
 - When the writer cannot establish what a page uses, the page keeps its
   resource dictionary. One cause is a content stream that does not decode.
 - A page can keep an entry that it does not use. The writer removes an entry
-  only when it finds no use of it.
+  only when it finds no use of it, and only from a page that gets its own
+  resource dictionary.
 
 The writer does not modify the open document. A new resource dictionary exists
 only in the output.
