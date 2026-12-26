@@ -34,6 +34,49 @@ func selectionPDF(t *testing.T) *Document {
 	return d
 }
 
+// The writers keep the digits of a real number and the value of an integer
+// wider than 32 bits, for objects written as they are and for copied pages.
+func TestWritersKeepNumberSpelling(t *testing.T) {
+	source := buildPDF([]string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.275024 841.888977] /Wide 9007199254740993 >>",
+	}, "1 0 R")
+
+	writers := map[string]func(d *Document, out *bytes.Buffer) error{
+		"WritePDF": func(d *Document, out *bytes.Buffer) error {
+			return d.WritePDF(out)
+		},
+		"WritePageOrdered": func(d *Document, out *bytes.Buffer) error {
+			_, err := d.WritePageOrdered(context.Background(), out)
+			return err
+		},
+		"WritePages": func(d *Document, out *bytes.Buffer) error {
+			return d.WritePages(context.Background(), out, []int{0})
+		},
+	}
+
+	for name, write := range writers {
+		t.Run(name, func(t *testing.T) {
+			d, e := Open(source)
+			require.Equal(t, parser.Success, e)
+
+			var out bytes.Buffer
+			require.NoError(t, write(d, &out))
+
+			got, e := Open(out.Bytes())
+			require.Equal(t, parser.Success, e)
+			page := got.GetPageDict(0)
+			require.NotNil(t, page)
+			media := page.GetArrayFor("MediaBox")
+			require.NotNil(t, media)
+			require.Equal(t, "595.275024", objects.ToNumber(media.GetObjectAt(2)).SourceLexeme())
+			require.Equal(t, "841.888977", objects.ToNumber(media.GetObjectAt(3)).SourceLexeme())
+			require.Equal(t, "9007199254740993", objects.ToNumber(page.GetObjectFor("Wide")).SourceLexeme())
+		})
+	}
+}
+
 func TestWritePagesSelection(t *testing.T) {
 	for _, indices := range [][]int{{0}, {1, 0}, {0, 0}, {1}} {
 		t.Run(fmt.Sprint(indices), func(t *testing.T) {

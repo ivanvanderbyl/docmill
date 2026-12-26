@@ -135,7 +135,7 @@ func writePDFObjectBody(buf *bytes.Buffer, obj objects.Object, visited map[objec
 	case objects.TypeBoolean:
 		buf.WriteString(obj.GetString())
 	case objects.TypeNumber:
-		buf.WriteString(obj.GetString())
+		buf.WriteString(objects.ToNumber(obj).Spelling())
 	case objects.TypeString:
 		writePDFString(buf, obj.GetString())
 	case objects.TypeName:

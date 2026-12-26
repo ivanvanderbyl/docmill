@@ -40,6 +40,33 @@ func TestNumberFloat(t *testing.T) {
 	require.Equal(t, 3, n.GetInteger())
 }
 
+// A number is written with the spelling it was parsed from, because the value
+// model holds single-precision reals and 32-bit integers. A token that is not
+// a well-formed PDF number is written as its parsed value instead.
+func TestNumberSpelling(t *testing.T) {
+	tests := map[string]struct {
+		number *Number
+		want   string
+	}{
+		"real keeps its digits":           {number: NewNumberFromString("841.888977"), want: "841.888977"},
+		"wide integer keeps its value":    {number: NewNumberFromString("9007199254740993"), want: "9007199254740993"},
+		"signed real without a leading 0": {number: NewNumberFromString("-.002"), want: "-.002"},
+		"real without a fraction":         {number: NewNumberFromString("4."), want: "4."},
+		"two decimal points":              {number: NewNumberFromString("1.2.3"), want: "1.2"},
+		"sign only":                       {number: NewNumberFromString("-"), want: "0"},
+		"created integer":                 {number: NewNumberFromInt(-128), want: "-128"},
+		"created real":                    {number: NewNumberFromFloat(3.5), want: "3.5"},
+		"cloned real":                     {number: ToNumber(NewNumberFromString("841.888977").Clone()), want: "841.888977"},
+		"cloned wide integer":             {number: ToNumber(NewNumberFromString("9007199254740993").Clone()), want: "9007199254740993"},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			require.Equal(t, test.want, test.number.Spelling())
+		})
+	}
+}
+
 func TestStringUnicode(t *testing.T) {
 	s := NewString("hi", false)
 	require.Equal(t, "hi", s.GetString())
