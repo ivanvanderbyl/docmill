@@ -150,3 +150,68 @@ func TestGetPageDictConcurrent(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// A stream whose Length is an indirect reference must keep the bytes that
+// Length declares. Read by its endstream keyword instead, data that ends in a
+// carriage return loses that byte, because "\r\n" before endstream reads as a
+// line ending.
+func TestStreamWithIndirectLengthKeepsDeclaredBytes(t *testing.T) {
+	tests := map[string]struct {
+		stream string
+		length string
+		want   string
+	}{
+		"data ends in a carriage return": {
+			stream: "<< /Length 5 0 R >>\nstream\nab\r\nendstream",
+			length: "3",
+			want:   "ab\r",
+		},
+		"data holds the endstream keyword": {
+			stream: "<< /Length 5 0 R >>\nstream\na\nendstream\nb\nendstream",
+			length: "13",
+			want:   "a\nendstream\nb",
+		},
+		"declared length does not reach endstream": {
+			stream: "<< /Length 5 0 R >>\nstream\nabcd\nendstream",
+			length: "2",
+			want:   "abcd",
+		},
+		"length refers to the stream itself": {
+			stream: "<< /Length 4 0 R >>\nstream\nabcd\nendstream",
+			length: "0",
+			want:   "abcd",
+		},
+		"length refers to a stream with an indirect length": {
+			stream: "<< /Length 5 0 R >>\nstream\nabcd\nendstream",
+			length: "<< /Length 4 0 R >>\nstream\nxy\nendstream",
+			want:   "abcd",
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			pdf := buildPDF([]string{
+				"<< /Type /Catalog /Pages 2 0 R >>",
+				"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+				"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>",
+				test.stream,
+				test.length,
+			}, "1 0 R")
+
+			doc, err := Open(pdf)
+			if err != parser.Success {
+				t.Fatalf("Open returned error %v", err)
+			}
+			stream := objects.ToStream(doc.GetOrParseIndirectObject(4))
+			if stream == nil {
+				t.Fatal("object 4 did not parse to a stream")
+			}
+
+			acc := objects.NewStreamAcc(stream)
+			acc.LoadAllDataRaw()
+			if got := string(acc.GetSpan()); got != test.want {
+				t.Errorf("stream data = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
