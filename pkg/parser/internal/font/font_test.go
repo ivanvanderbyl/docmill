@@ -524,3 +524,73 @@ func (s stubGlyphSource) gidForRune(r rune) (uint16, bool) {
 	gid, ok := s.runes[r]
 	return gid, ok
 }
+
+// --- standard 14 fonts without /Widths use their published metrics ---
+
+func TestStandardFontWithoutWidthsUsesPublishedMetrics(t *testing.T) {
+	tests := map[string]struct {
+		baseFont string
+		encoding string
+		charCode uint32
+		want     float32
+	}{
+		"Helvetica A":             {baseFont: "Helvetica", encoding: "WinAnsiEncoding", charCode: 'A', want: 667},
+		"Helvetica i":             {baseFont: "Helvetica", encoding: "WinAnsiEncoding", charCode: 'i', want: 222},
+		"Helvetica space":         {baseFont: "Helvetica", encoding: "WinAnsiEncoding", charCode: ' ', want: 278},
+		"Helvetica-Oblique A":     {baseFont: "Helvetica-Oblique", encoding: "WinAnsiEncoding", charCode: 'A', want: 667},
+		"Helvetica-Bold i":        {baseFont: "Helvetica-Bold", encoding: "WinAnsiEncoding", charCode: 'i', want: 278},
+		"Helvetica-BoldOblique A": {baseFont: "Helvetica-BoldOblique", encoding: "WinAnsiEncoding", charCode: 'A', want: 722},
+		"Arial alias A":           {baseFont: "Arial", encoding: "WinAnsiEncoding", charCode: 'A', want: 667},
+		"Times-Roman A":           {baseFont: "Times-Roman", encoding: "WinAnsiEncoding", charCode: 'A', want: 722},
+		"Times-Roman a":           {baseFont: "Times-Roman", encoding: "WinAnsiEncoding", charCode: 'a', want: 444},
+		"Times-Bold a":            {baseFont: "Times-Bold", encoding: "WinAnsiEncoding", charCode: 'a', want: 500},
+		"Times-Italic A":          {baseFont: "Times-Italic", encoding: "WinAnsiEncoding", charCode: 'A', want: 611},
+		"Times-BoldItalic A":      {baseFont: "Times-BoldItalic", encoding: "WinAnsiEncoding", charCode: 'A', want: 667},
+		"WinAnsi Euro":            {baseFont: "Helvetica", encoding: "WinAnsiEncoding", charCode: 0x80, want: 556},
+		"MacRoman Adieresis":      {baseFont: "Times-Roman", encoding: "MacRomanEncoding", charCode: 0x80, want: 722},
+		"Symbol alpha":            {baseFont: "Symbol", charCode: 0x61, want: 631},
+		"ZapfDingbats a1":         {baseFont: "ZapfDingbats", charCode: 0x21, want: 974},
+	}
+
+	for label, test := range tests {
+		t.Run(label, func(t *testing.T) {
+			d := objects.NewDictionary()
+			d.SetFor("Subtype", name("Type1"))
+			d.SetFor("BaseFont", name(test.baseFont))
+			if test.encoding != "" {
+				d.SetFor("Encoding", name(test.encoding))
+			}
+
+			f := Load(d, nil)
+			if f == nil {
+				t.Fatal("Load returned nil")
+			}
+			if got := f.GetCharWidthF(test.charCode); got != test.want {
+				t.Errorf("width(%#x)=%v want %v", test.charCode, got, test.want)
+			}
+		})
+	}
+}
+
+func TestStandardFontExplicitWidthsOverridePublishedMetrics(t *testing.T) {
+	d := objects.NewDictionary()
+	d.SetFor("Subtype", name("Type1"))
+	d.SetFor("BaseFont", name("Helvetica"))
+	d.SetFor("Encoding", name("WinAnsiEncoding"))
+	d.SetFor("FirstChar", num('A'))
+	d.SetFor("LastChar", num('A'))
+	widths := objects.NewArray()
+	widths.Append(num(700))
+	d.SetFor("Widths", widths)
+
+	f := Load(d, nil)
+	if f == nil {
+		t.Fatal("Load returned nil")
+	}
+	if got := f.GetCharWidthF('A'); got != 700 {
+		t.Errorf("width('A')=%v want explicit width 700", got)
+	}
+	if got := f.GetCharWidthF('B'); got != 0 {
+		t.Errorf("width('B')=%v want 0 outside the explicit widths", got)
+	}
+}

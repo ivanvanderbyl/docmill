@@ -113,3 +113,29 @@ func buildPDFObjects(t *testing.T, objects []string, root string) []byte {
 	fmt.Fprintf(&buf, "trailer\n<< /Size %d /Root %s >>\nstartxref\n%d\n%%%%EOF\n", len(objects)+1, root, xrefOffset)
 	return buf.Bytes()
 }
+
+// A standard font can come without a Widths array and without a font program.
+// Its glyphs then need the published metrics: with zero widths, a line of text
+// collapses onto one point and repeated letters are removed as overprints.
+func TestBackendExtractsStandardFontTextWithoutWidths(t *testing.T) {
+	t.Parallel()
+
+	const sentence = "SQL is pronounced sequel in written language"
+	input := imagePDF(
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources << /Font << /F1 4 0 R >> >> >>",
+		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+		imageStream("", "BT /F1 12 Tf 72 700 Td ("+sentence+") Tj ET"),
+	)
+
+	backend := parser.NewBackend()
+	doc, err := backend.OpenBytes(context.Background(), input)
+	require.NoError(t, err)
+	defer doc.Close()
+
+	got, err := docpdf.ExtractMarkdown(context.Background(), doc)
+
+	require.NoError(t, err)
+	require.Equal(t, sentence, got)
+}
