@@ -40,7 +40,8 @@ Each guide in this index covers one part of that scope.
   [cryptographic signing validation](benchmarks/2026-11-09-pdf-signing.md),
   [page-ordered output validation](benchmarks/2026-12-17-page-ordered-output.md),
   [shared resource dictionary validation](benchmarks/2026-12-18-page-ordered-shared-resources.md),
-  and [resource dictionary cost validation](benchmarks/2026-12-19-page-ordered-resource-dictionary-cost.md):
+  [resource dictionary cost validation](benchmarks/2026-12-19-page-ordered-resource-dictionary-cost.md),
+  and [repeated resource entry validation](benchmarks/2026-12-26-page-ordered-repeated-resource-entries.md):
   dated evidence with its scope and limits.
 - [Historical incident regressions](pdf-incident-regressions.md): public
   regression cases and what they establish.

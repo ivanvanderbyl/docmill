@@ -124,7 +124,9 @@ func (l PageOrderedLayout) ByteRange(start, end int) (offset, length int64, err 
 // dictionary only when the removed entries reach more bytes of stream data,
 // such as embedded font programs and image data, than the dictionary adds to
 // the output. A page also keeps its resource dictionary when its use cannot be
-// established, for example when a content stream does not decode. The open
+// established, for example when a content stream does not decode. A large
+// entry that several of the new dictionaries repeat, such as a dictionary of
+// patterns, is stored once as another new object that they refer to. The open
 // document is not modified.
 //
 // Unlike WritePages, the output keeps every page and the catalog-level
