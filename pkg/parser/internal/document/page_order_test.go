@@ -88,13 +88,17 @@ func TestWritePageOrderedPlacesObjectsByPage(t *testing.T) {
 	require.GreaterOrEqual(t, int64(shared), layout.PageOffsets[2])
 }
 
-// imageStream returns an image XObject whose data is marker, so a test can
-// find where the object was written.
+// imageStream returns an image XObject whose data starts with marker, so a
+// test can find where the object was written. The data is long enough that a
+// page which lists the image without drawing it is worth its own resource
+// dictionary.
 func imageStream(marker string) string {
+	data := marker + strings.Repeat("i", 1<<10)
+
 	return fmt.Sprintf(
 		"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length %d >>\nstream\n%s\nendstream",
-		len(marker),
-		marker,
+		len(data),
+		data,
 	)
 }
 
@@ -226,7 +230,8 @@ func TestWritePageOrderedKeepsResourcesUsedByNestedContent(t *testing.T) {
 			formStream(form, "/Target Do"),
 		),
 		"name missing from form resources": trimCasePDF(t, "/Fm Do", "/Fm 7 0 R", "", "",
-			formStream(form+" /Resources << /XObject << /Other 6 0 R >> >>", "/Other Do /Target Do"),
+			formStream(form+" /Resources << /XObject << /Other 8 0 R >> >>", "/Other Do /Target Do"),
+			imageStream("OTHER_IMAGE"),
 		),
 		"form nested in a form with resources": trimCasePDF(t, "/Fm Do", "/Fm 7 0 R", "", "",
 			formStream(form+" /Resources << /XObject << /Inner 8 0 R >> >>", "/Inner Do"),
@@ -280,6 +285,112 @@ func TestWritePageOrderedKeepsResourcesOfUndecodableContent(t *testing.T) {
 	require.Equal(t, parser.Success, e)
 
 	require.Equal(t, []string{"Target", "Unused"}, writtenXObjectNames(t, d))
+}
+
+// sparedCasePDF builds a document of pageCount pages that inherit one
+// resource dictionary. Every page selects the font Used, and none selects
+// Unused. The arguments give the two font dictionaries, entries to add to the
+// resource dictionary, and objects numbered from 6.
+func sparedCasePDF(t *testing.T, pageCount int, used, unused, resources string, extra ...string) *Document {
+	t.Helper()
+
+	first := 6 + len(extra)
+	var kids strings.Builder
+	for i := range pageCount {
+		fmt.Fprintf(&kids, "%d 0 R ", first+i)
+	}
+	objs := []string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		fmt.Sprintf(
+			"<< /Type /Pages /Kids [%s] /Count %d /MediaBox [0 0 300 400] /Resources << /Font << /Used 4 0 R /Unused 5 0 R >> %s >> >>",
+			kids.String(),
+			pageCount,
+			resources,
+		),
+		contentStream("BT /Used 9 Tf (a) Tj ET"),
+		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica " + used + " >>",
+		"<< /Type /Font /Subtype /Type1 /BaseFont /Courier " + unused + " >>",
+	}
+	objs = append(objs, extra...)
+	for range pageCount {
+		objs = append(objs, "<< /Type /Page /Parent 2 0 R /Contents 3 0 R >>")
+	}
+	d, e := Open(buildPDF(objs, "1 0 R"))
+	require.Equal(t, parser.Success, e)
+
+	return d
+}
+
+// writtenFontNames returns the fonts that the resource dictionary of each
+// written page lists. Every page must list the same fonts.
+func writtenFontNames(t *testing.T, d *Document) []string {
+	t.Helper()
+
+	out, _ := writePageOrdered(t, d)
+	got, e := Open(out)
+	require.Equal(t, parser.Success, e)
+
+	var names []string
+	for i := range got.GetPageCount() {
+		page := got.GetPageDict(i)
+		resources := page.GetDictFor("Resources")
+		if resources == nil {
+			resources = page.GetDictFor("Parent").GetDictFor("Resources")
+		}
+		listed := resources.GetDictFor("Font").GetKeys()
+		if i > 0 {
+			require.ElementsMatch(t, names, listed, "page %d", i)
+		}
+		names = listed
+	}
+
+	return names
+}
+
+// A page's own resource dictionary costs every reader some bytes, so a page
+// gets one only when that spares it more: when the entries it stops listing
+// reach streams that it reaches no other way. Other objects do not count,
+// because the writer packs them into object streams that a reader fetches
+// whole. In every case here the page keeps the unused font.
+func TestWritePageOrderedKeepsEntriesThatSpareNoStream(t *testing.T) {
+	const descriptor = "<< /Type /FontDescriptor /FontName /Embedded /FontFile 7 0 R >>"
+
+	program := contentStream(strings.Repeat("p", 1<<10))
+
+	cases := map[string]*Document{
+		"font without a font program": sparedCasePDF(t, 1, "", "", ""),
+		"font program that the used font shares": sparedCasePDF(t, 1,
+			"/FontDescriptor 6 0 R", "/FontDescriptor 6 0 R", "", descriptor, program,
+		),
+		"stream that another category lists": sparedCasePDF(t, 1,
+			"", "/FontDescriptor 6 0 R", "/Pattern << /P1 7 0 R >>", descriptor, program,
+		),
+		"stream smaller than a resource dictionary": sparedCasePDF(t, 1,
+			"", "/FontDescriptor 6 0 R", "", descriptor, contentStream("p"),
+		),
+	}
+	for name, d := range cases {
+		t.Run(name, func(t *testing.T) {
+			require.ElementsMatch(t, []string{"Unused", "Used"}, writtenFontNames(t, d))
+		})
+	}
+}
+
+// A page stops listing a font whose font program only that font reaches. Each
+// page that gets its own dictionary also adds to the page dictionaries and
+// cross-reference data that every reader fetches first, so a stream that is
+// worth removing from the one page of a short document is not worth removing
+// from every page of a long one.
+func TestWritePageOrderedWeighsTrimmingAgainstPageCount(t *testing.T) {
+	const descriptor = "<< /Type /FontDescriptor /FontName /Embedded /FontFile 7 0 R >>"
+
+	program := contentStream(strings.Repeat("p", 512))
+
+	short := sparedCasePDF(t, 1, "", "/FontDescriptor 6 0 R", "", descriptor, program)
+	require.Equal(t, []string{"Used"}, writtenFontNames(t, short))
+
+	long := sparedCasePDF(t, 100, "", "/FontDescriptor 6 0 R", "", descriptor, program)
+	require.ElementsMatch(t, []string{"Unused", "Used"}, writtenFontNames(t, long))
 }
 
 func TestWritePageOrderedKeepsDocument(t *testing.T) {

@@ -93,7 +93,9 @@ Page-ordered output size in bytes:
 ## Limits
 
 - The shared resource dictionaries were made by rewriting three documents. No
-  document that a PDF producer wrote with shared dictionaries was measured.
+  document that a PDF producer wrote with shared dictionaries was measured. The
+  [resource dictionary cost validation](2026-12-19-page-ordered-resource-dictionary-cost.md)
+  measures six such documents.
 - The transfer figures cover three documents, two pages each, and one viewer.
   They do not predict the result for other documents or viewers.
 - The renderings were compared at 40 dpi with one renderer.

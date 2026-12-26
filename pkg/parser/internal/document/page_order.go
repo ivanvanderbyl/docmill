@@ -34,7 +34,8 @@ const (
 // one page uses stored contiguously, so a reader that fetches byte ranges gets
 // them in one range per page. Object numbers and contents match WritePDF,
 // except that a page whose resource dictionary lists fonts or XObjects it does
-// not use is written with its own trimmed dictionary; see trimPageResources.
+// not use can be written with its own trimmed dictionary; see
+// trimPageResources.
 // The file is laid out as:
 //
 //	header
@@ -191,6 +192,8 @@ type pageOwners struct {
 	// claiming is the index of the page whose references are being followed.
 	claiming int32
 	stack    []ownerClaim
+	// refs is scratch space for pushReferences.
+	refs []uint32
 }
 
 type ownerClaim struct {
@@ -306,40 +309,12 @@ func (o *pageOwners) drain() {
 	}
 }
 
-// pushReferences queues the indirect objects that value references directly.
-// Nested direct containers are searched to a fixed depth, which also bounds
-// direct cycles introduced by in-memory edits.
+// pushReferences queues the indirect objects that value references directly;
+// see appendReferences.
 func (o *pageOwners) pushReferences(value objects.Object, owner int32, depth int) {
-	if value == nil || depth > maxDirectObjectDepth {
-		return
-	}
-	if ref := objects.ToReference(value); ref != nil {
-		o.push(ref.GetRefObjNum(), owner)
-		return
-	}
-	if depth > 0 && !value.IsInline() {
-		o.push(value.GetObjNum(), owner)
-		return
-	}
-
-	switch v := value.(type) {
-	case *objects.Array:
-		for i := range v.Len() {
-			o.pushReferences(v.GetObjectAt(i), owner, depth+1)
-		}
-	case *objects.Dictionary:
-		o.pushDictionaryReferences(v, owner, depth)
-	case *objects.Stream:
-		o.pushDictionaryReferences(v.Dict(), owner, depth)
-	}
-}
-
-func (o *pageOwners) pushDictionaryReferences(dict *objects.Dictionary, owner int32, depth int) {
-	if dict == nil {
-		return
-	}
-	for _, key := range dict.GetKeys() {
-		o.pushReferences(dict.GetObjectFor(key), owner, depth+1)
+	o.refs = appendReferences(o.refs[:0], value, depth)
+	for _, objNum := range o.refs {
+		o.push(objNum, owner)
 	}
 }
 
