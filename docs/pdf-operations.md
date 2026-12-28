@@ -95,9 +95,9 @@ its source.
 
 The writer applies these rules:
 
-- It removes entries only from the `Font` and `XObject` categories. It copies
-  the other categories, such as `ExtGState`, `ColorSpace`, `Pattern`, and
-  `Shading`, without change.
+- It removes entries only from the `Font` and `XObject` categories. It keeps
+  the entries of the other categories, such as `ExtGState`, `ColorSpace`,
+  `Pattern`, and `Shading`, without change.
 - A page uses a font or an XObject when the page's content selects it by name.
   A page also uses it when content nested in the page can select it from the
   page's resource dictionary. Nested content is a form XObject, an annotation
@@ -108,8 +108,17 @@ The writer applies these rules:
   only when it finds no use of it, and only from a page that gets its own
   resource dictionary.
 
-The writer does not modify the open document. A new resource dictionary exists
-only in the output.
+The new resource dictionaries of pages that had the same resource dictionary
+in the source repeat the entries that the writer does not change. When such an
+entry is a dictionary or an array that the source stores inside the resource
+dictionary, and it is more than about 128 bytes larger than a reference, the
+writer stores it once as a new object. Each of those new resource dictionaries
+then refers to that object. The object is stored with the objects that more
+than one page uses. A smaller entry stays in each new resource dictionary, so
+that a viewer gets it with the page's section.
+
+The writer does not modify the open document. A new resource dictionary or a
+new object for a repeated entry exists only in the output.
 
 `layout.PageOffsets` has one entry per page and a final entry that ends the last
 page section. `layout.ByteRange(start, end)` returns the offset and length of
@@ -117,8 +126,9 @@ the sections for the zero-based half-open page interval `[start, end)`.
 
 Unlike `WritePages`, the output keeps every page and every catalog-level
 structure, and each object of the source keeps its object number. A resource
-dictionary that the writer creates for a page is a new object, numbered after
-the last object of the source. The writer packs non-stream
+dictionary that the writer creates for a page, and an object that it creates
+for a repeated entry, are new objects, numbered after the last object of the
+source. The writer packs non-stream
 objects into compressed object streams and writes a cross-reference stream, so
 the output declares PDF 1.5 or later. Like `WritePDF`, the output is
 unencrypted and does not preserve digital signatures. `WritePageOrdered` writes

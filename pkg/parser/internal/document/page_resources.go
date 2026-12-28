@@ -3,6 +3,7 @@ package document
 import (
 	"bytes"
 	"context"
+	"strconv"
 
 	"github.com/ivanvanderbyl/docmill/v2/pkg/parser/internal/objects"
 	pdfpage "github.com/ivanvanderbyl/docmill/v2/pkg/parser/internal/page"
@@ -37,8 +38,9 @@ var trimmedCategories = [...]string{fontCategory, xobjectCategory}
 //
 // The document's objects are not modified. In objs, a trimmed page is replaced
 // by a copy of its dictionary whose Resources entry refers to a new object.
-// The function returns the page dictionaries to write, in page order, and the
-// highest object number in use.
+// An entry that several new dictionaries repeat is stored once, as another
+// new object; see shareRepeatedEntries. The function returns the page
+// dictionaries to write, in page order, and the highest object number in use.
 //
 // A page keeps its dictionary when a scan of its content cannot be relied on,
 // for example when a content stream does not decode.
@@ -56,6 +58,7 @@ func trimPageResources(
 		openCost:   trimmingOpenCost(len(pages)),
 		reach:      newStreamReach(objs, lastObjNum),
 		listed:     map[*objects.Dictionary]*listedStreams{},
+		copies:     map[*objects.Dictionary][]*objects.Dictionary{},
 	}
 
 	out := make([]*objects.Dictionary, len(pages))
@@ -65,6 +68,7 @@ func trimPageResources(
 		}
 		out[i] = trimmer.pageToWrite(page)
 	}
+	trimmer.shareRepeatedEntries()
 
 	return out, trimmer.lastObjNum, nil
 }
@@ -85,6 +89,11 @@ type pageResourceTrimmer struct {
 	// listed caches the streams that each resource dictionary's fonts and
 	// XObjects reach, because many pages can use one dictionary.
 	listed map[*objects.Dictionary]*listedStreams
+	// copies holds the trimmed copies made of each resource dictionary, and
+	// trimmedSources lists those dictionaries in the order they were first
+	// trimmed, which keeps the numbering of new objects repeatable.
+	copies         map[*objects.Dictionary][]*objects.Dictionary
+	trimmedSources []*objects.Dictionary
 }
 
 type contentScan struct {
@@ -167,8 +176,102 @@ func (t *pageResourceTrimmer) trimmedResources(page *objects.Dictionary) *object
 	if streams.spared(use.used, t.reach) <= streams.trimmedSize(trimmed)+t.openCost {
 		return nil
 	}
+	t.recordCopy(resources, trimmed)
 
 	return trimmed
+}
+
+func (t *pageResourceTrimmer) recordCopy(source, trimmed *objects.Dictionary) {
+	if _, seen := t.copies[source]; !seen {
+		t.trimmedSources = append(t.trimmedSources, source)
+	}
+	t.copies[source] = append(t.copies[source], trimmed)
+}
+
+// sharedObjectBytes bounds what a new object adds to the output besides its
+// content. The object can need an object stream of its own, which takes about
+// this much for its dictionary, its stream keywords, its compression framing,
+// and two entries in the cross-reference stream.
+const sharedObjectBytes = 128
+
+// shareRepeatedEntries stores once each large entry that several trimmed
+// copies of one resource dictionary repeat unchanged, such as a dictionary of
+// patterns. The value becomes a new object that those copies refer to.
+// Otherwise the section of every trimmed page would hold the value again, and
+// the output would grow with the number of pages.
+//
+// The pages that share the object reach it as they reached the resource
+// dictionary they were trimmed from, so it is stored with the objects that
+// several pages use.
+func (t *pageResourceTrimmer) shareRepeatedEntries() {
+	for _, source := range t.trimmedSources {
+		copies := t.copies[source]
+		if len(copies) < 2 {
+			continue
+		}
+		for _, key := range source.GetKeys() {
+			t.shareEntry(key, source.GetObjectFor(key), copies)
+		}
+	}
+}
+
+// shareEntry replaces value, which copies hold under key, with one new object
+// when a reference to that object is smaller than the value by more than the
+// object can add; see sharedObjectBytes. A smaller value stays in each copy.
+// Sharing it would save little, and a reader of one page would have to fetch
+// the object from outside the page's section.
+func (t *pageResourceTrimmer) shareEntry(key string, value objects.Object, copies []*objects.Dictionary) {
+	shared := directContainerCopy(value)
+	if shared == nil {
+		return
+	}
+
+	repeats := 0
+	for _, trimmed := range copies {
+		if trimmed.GetObjectFor(key) == value {
+			repeats++
+		}
+	}
+	if repeats < 2 || serialisedSize(value)-referenceSize(t.lastObjNum+1) <= sharedObjectBytes {
+		return
+	}
+
+	t.lastObjNum++
+	shared.SetObjNum(t.lastObjNum)
+	t.objs[t.lastObjNum] = shared
+	for _, trimmed := range copies {
+		if trimmed.GetObjectFor(key) == value {
+			trimmed.SetFor(key, shared)
+		}
+	}
+}
+
+// directContainerCopy returns a new direct array or dictionary with the
+// elements of value, which are shared and not cloned. It returns nil when
+// value is not a direct array or dictionary.
+func directContainerCopy(value objects.Object) objects.Object {
+	if value == nil || !value.IsInline() {
+		return nil
+	}
+
+	switch v := value.(type) {
+	case *objects.Dictionary:
+		return shallowCopy(v)
+	case *objects.Array:
+		out := objects.NewArray()
+		for i := range v.Len() {
+			out.Append(v.GetObjectAt(i))
+		}
+
+		return out
+	default:
+		return nil
+	}
+}
+
+// referenceSize returns the bytes that a reference to object objNum takes.
+func referenceSize(objNum uint32) int64 {
+	return int64(len(strconv.FormatUint(uint64(objNum), 10)) + len(" 0 R"))
 }
 
 func (t *pageResourceTrimmer) listedStreams(resources *objects.Dictionary) *listedStreams {

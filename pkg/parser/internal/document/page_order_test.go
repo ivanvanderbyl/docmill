@@ -179,6 +179,66 @@ func TestWritePageOrderedTrimsSharedResources(t *testing.T) {
 	require.Len(t, d.GetPageDict(0).GetDictFor("Parent").GetDictFor("Resources").GetDictFor("XObject").GetKeys(), 3)
 }
 
+// The trimmed dictionaries made from one resource dictionary repeat its other
+// entries. A large entry is stored once, and each trimmed dictionary refers to
+// it.
+func TestWritePageOrderedStoresRepeatedEntriesOnce(t *testing.T) {
+	const states = 12
+
+	var graphicsStates strings.Builder
+	for i := range states {
+		fmt.Fprintf(&graphicsStates, "/GS%d << /LW %d >> ", i, i)
+	}
+	d, e := Open(buildPDF([]string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		fmt.Sprintf(
+			"<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 300 400] /Resources << /XObject << /Im1 9 0 R /Im2 10 0 R /Im3 11 0 R >> /ExtGState << %s >> /ProcSet [/PDF] >> >>",
+			graphicsStates.String(),
+		),
+		"<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>",
+		"<< /Type /Page /Parent 2 0 R /Contents 7 0 R >>",
+		"<< /Type /Page /Parent 2 0 R /Contents 8 0 R >>",
+		contentStream("/Im1 Do"),
+		contentStream("/Im2 Do"),
+		contentStream("/Im3 Do"),
+		imageStream("FIRST_IMAGE"),
+		imageStream("SECOND_IMAGE"),
+		imageStream("THIRD_IMAGE"),
+	}, "1 0 R"))
+	require.Equal(t, parser.Success, e)
+
+	out, layout := writePageOrdered(t, d)
+
+	requireCrossReferenceStream(t, out)
+	requireInPageSection(t, out, layout, "SECOND_IMAGE", 1)
+	got, e := Open(out)
+	require.Equal(t, parser.Success, e)
+
+	var shared uint32
+	for i := range 3 {
+		resources := got.GetPageDict(i).GetDictFor("Resources")
+		require.Len(t, resources.GetDictFor("XObject").GetKeys(), 1)
+
+		ref := objects.ToReference(resources.GetObjectFor("ExtGState"))
+		require.NotNil(t, ref, "page %d", i)
+		if i == 0 {
+			shared = ref.GetRefObjNum()
+		}
+		require.Equal(t, shared, ref.GetRefObjNum(), "page %d", i)
+
+		// A value smaller than a new object can add stays in each dictionary.
+		require.True(t, resources.GetObjectFor("ProcSet").IsInline())
+	}
+	stored := objects.ToDictionary(got.GetOrParseIndirectObject(shared))
+	require.NotNil(t, stored)
+	require.Len(t, stored.GetKeys(), states)
+	require.Equal(t, states-1, stored.GetDictFor(fmt.Sprintf("GS%d", states-1)).GetIntegerFor("LW"))
+
+	// The rewrite reads the source document without changing it.
+	source := d.GetPageDict(0).GetDictFor("Parent").GetDictFor("Resources")
+	require.True(t, source.GetObjectFor("ExtGState").IsInline())
+}
+
 // trimCasePDF builds a one-page document whose resource dictionary lists the
 // XObjects Target and Unused. The arguments add entries to the XObject
 // dictionary, the resource dictionary, and the page dictionary, and add
